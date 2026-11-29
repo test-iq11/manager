@@ -18,15 +18,44 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for dir in . madrasati_admin; do
+          # Support extracted projects and the uploaded ZIP at repository root.
+          if [[ -f pubspec.yaml && -f lib/main.dart && -f tools/bootstrap_android.sh ]]; then
+            echo 'directory=.' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -f madrasati_admin/pubspec.yaml && -f madrasati_admin/lib/main.dart && -f madrasati_admin/tools/bootstrap_android.sh ]]; then
+            echo 'directory=madrasati_admin' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          archive='Madrasati-Admin-Flutter-Fixed.zip'
+          if [[ ! -f "$archive" ]]; then
+            archive='Madrasati-Admin-Flutter.zip'
+          fi
+          if [[ ! -f "$archive" ]]; then
+            echo '::error::Madrasati Admin project ZIP not found at repository root.'
+            git ls-files | head -100 || true
+            exit 1
+          fi
+          python3 - "$archive" <<'PYTHON'
+          import sys, zipfile
+          from pathlib import Path, PurePosixPath
+          target = Path('project_source')
+          target.mkdir(exist_ok=False)
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              for member in z.infolist():
+                  path = PurePosixPath(member.filename)
+                  if path.is_absolute() or '..' in path.parts or '\\' in member.filename:
+                      raise ValueError(f'Unsafe archive path: {member.filename}')
+              z.extractall(target)
+          PYTHON
+          for dir in project_source project_source/madrasati_admin project_source/madrasati_admin_fixed; do
             if [[ -f "$dir/pubspec.yaml" && -f "$dir/lib/main.dart" && -f "$dir/tools/bootstrap_android.sh" ]]; then
               echo "directory=$dir" >> "$GITHUB_OUTPUT"
               echo "Flutter project: $dir"
               exit 0
             fi
           done
-          echo '::error::Upload the extracted project including pubspec.yaml, lib/main.dart and tools/bootstrap_android.sh, either at repository root or inside madrasati_admin/.'
-          git ls-files | head -100 || true
+          echo '::error::Project files missing inside uploaded ZIP.'
           exit 1
       - uses: actions/setup-java@v6
         with:
