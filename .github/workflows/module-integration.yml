@@ -1,0 +1,66 @@
+name: Test compatible Madrasati module (no publish)
+on:
+  workflow_dispatch:
+    inputs:
+      school_zip:
+        description: 'Reviewed school source ZIP in repository root'
+        required: true
+        type: string
+      module_zip:
+        description: 'Reviewed compatible module source ZIP in repository root'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  test-module:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare isolated candidate
+        env:
+          SCHOOL_ZIP: ${{ inputs.school_zip }}
+          MODULE_ZIP: ${{ inputs.module_zip }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check PyYAML
+          python3 - <<'PY'
+          import os,re,zipfile
+          from pathlib import Path
+          for k in ('SCHOOL_ZIP','MODULE_ZIP'):
+              v=os.environ[k]
+              if not re.fullmatch(r'[A-Za-z0-9_.-]+\.zip',v) or not Path(v).is_file(): raise SystemExit('Choose a reviewed ZIP from repository root')
+          with zipfile.ZipFile('Madrasati-Admin-v2.1.7.zip') as z:
+              for n in ('prepare_module.py','module_migrations.py','test_module_tools.py'):
+                  Path(n).write_bytes(z.read('madrasati_admin/tools/'+n))
+          PY
+          python3 test_module_tools.py -v
+          python3 prepare_module.py "$SCHOOL_ZIP" "$MODULE_ZIP" candidate
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+      - name: Analyze and test trusted candidate
+        working-directory: candidate
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+          for d in managed_modules/*; do
+            (cd "$d" && flutter pub get && flutter analyze --no-fatal-infos --no-fatal-warnings && flutter test)
+          done
+          flutter build apk --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: madrasati-module-candidate-not-for-publication
+          path: |
+            candidate/managed_module_report.json
+            candidate/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
