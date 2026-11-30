@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: admin-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   android:
     runs-on: ubuntu-latest
@@ -21,28 +24,32 @@ jobs:
           import os, re, stat, zipfile
           from pathlib import Path, PurePosixPath
           def valid(text):
-              return bool(re.search(r'^name:\s*madrasati_admin\s*$', text, re.M) and re.search(r'^version:\s*2\.1\.2\+5\s*$', text, re.M))
+              return bool(re.search(r'^name:\s*madrasati_admin\s*$', text, re.M) and re.search(r'^version:\s*2\.1\.8\+11\s*$', text, re.M))
           def ready(p):
               return all((p/n).is_file() for n in ('pubspec.yaml','lib/main.dart','tools/bootstrap_android.sh')) and valid((p/'pubspec.yaml').read_text())
           def done(p):
               with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
                   f.write(f'directory={p}\n')
-              print(f'Flutter project: {p} (2.1.2+5)')
+              print(f'Flutter project: {p} (2.1.8+11)')
           for p in (Path('.'), Path('madrasati_admin')):
               if ready(p):
                   done(p)
                   raise SystemExit(0)
-          archives = sorted(Path('.').glob('*.zip'), key=lambda p: (p.name != 'Madrasati-Admin-v2.1.2.zip', p.name))
+          archives = sorted((p for p in Path('.').iterdir() if p.is_file() and p.suffix.lower()=='.zip'), key=lambda p: (p.name != 'Madrasati-Admin-v2.1.8.zip', p.name))
+          print('ZIP candidates:', ', '.join(p.name for p in archives) or '(none)')
           for archive in archives:
               with zipfile.ZipFile(archive) as z:
                   roots = []
                   names = set(z.namelist())
+                  if len(names)!=len(z.infolist()) or len(names)>6000 or sum(m.file_size for m in z.infolist())>150_000_000:
+                      raise SystemExit('Unsafe ZIP size or duplicate paths: '+str(archive))
                   for n in names:
                       if n.endswith('pubspec.yaml') and valid(z.read(n).decode('utf-8', errors='replace')):
                           root = n[:-len('pubspec.yaml')]
                           if root+'lib/main.dart' in names and root+'tools/bootstrap_android.sh' in names:
                               roots.append(root)
                   if not roots:
+                      print('Skipped (wrong project/version):',archive)
                       continue
                   if len(roots) != 1:
                       raise SystemExit('Multiple matching projects inside '+str(archive))
@@ -50,6 +57,8 @@ jobs:
                       p = PurePosixPath(m.filename)
                       if p.is_absolute() or '..' in p.parts or chr(92) in m.filename or stat.S_ISLNK(m.external_attr >> 16):
                           raise SystemExit('Unsafe archive entry: '+m.filename)
+                  if z.testzip() is not None:
+                      raise SystemExit('Damaged archive: '+str(archive))
                   target = Path('project_source')
                   target.mkdir(exist_ok=False)
                   z.extractall(target)
@@ -58,8 +67,13 @@ jobs:
                       raise SystemExit('Extracted project validation failed')
                   done(project)
                   raise SystemExit(0)
-          raise SystemExit('Upload Madrasati-Admin-v2.1.2.zip to repository root. Older versions will not be built.')
+          raise SystemExit('Upload Madrasati-Admin-v2.1.8.zip to repository root. Older versions will not be built.')
           PYTHON
+      - name: Test module preparation and SQLite migration
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 -m pip install --disable-pip-version-check PyYAML
+          python3 tools/test_module_tools.py -v
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -76,6 +90,9 @@ jobs:
         working-directory: ${{ steps.project.outputs.directory }}
       - run: flutter pub get
         working-directory: ${{ steps.project.outputs.directory }}
+      - name: Dart formatting check (report only; existing style retained)
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: dart format --output=none lib test
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
         working-directory: ${{ steps.project.outputs.directory }}
       - run: flutter test
