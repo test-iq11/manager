@@ -24,18 +24,18 @@ jobs:
           import os, re, stat, zipfile
           from pathlib import Path, PurePosixPath
           def valid(text):
-              return bool(re.search(r'^name:\s*madrasati_admin\s*$', text, re.M) and re.search(r'^version:\s*2\.1\.8\+11\s*$', text, re.M))
+              return bool(re.search(r'^name:\s*madrasati_admin\s*$', text, re.M) and re.search(r'^version:\s*2\.1\.9\+12\s*$', text, re.M))
           def ready(p):
               return all((p/n).is_file() for n in ('pubspec.yaml','lib/main.dart','tools/bootstrap_android.sh')) and valid((p/'pubspec.yaml').read_text())
           def done(p):
               with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
                   f.write(f'directory={p}\n')
-              print(f'Flutter project: {p} (2.1.8+11)')
+              print(f'Flutter project: {p} (2.1.9+12)')
           for p in (Path('.'), Path('madrasati_admin')):
               if ready(p):
                   done(p)
                   raise SystemExit(0)
-          archives = sorted((p for p in Path('.').iterdir() if p.is_file() and p.suffix.lower()=='.zip'), key=lambda p: (p.name != 'Madrasati-Admin-v2.1.8.zip', p.name))
+          archives = sorted((p for p in Path('.').iterdir() if p.is_file() and p.suffix.lower()=='.zip'), key=lambda p: (p.name != 'Madrasati-Admin-v2.1.9.zip', p.name))
           print('ZIP candidates:', ', '.join(p.name for p in archives) or '(none)')
           for archive in archives:
               with zipfile.ZipFile(archive) as z:
@@ -67,7 +67,7 @@ jobs:
                       raise SystemExit('Extracted project validation failed')
                   done(project)
                   raise SystemExit(0)
-          raise SystemExit('Upload Madrasati-Admin-v2.1.8.zip to repository root. Older versions will not be built.')
+          raise SystemExit('Upload Madrasati-Admin-v2.1.9.zip to repository root. Older versions will not be built.')
           PYTHON
       - name: Test module preparation and SQLite migration
         working-directory: ${{ steps.project.outputs.directory }}
