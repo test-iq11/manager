@@ -32,18 +32,18 @@ jobs:
           import os, re, stat, zipfile
           from pathlib import Path, PurePosixPath
           def valid(text):
-              return bool(re.search(r'^name:\s*madrasati_admin\s*$', text, re.M) and re.search(r'^version:\s*2\.1\.0\+3\s*$', text, re.M))
+              return bool(re.search(r'^name:\s*madrasati_admin\s*$', text, re.M) and re.search(r'^version:\s*2\.1\.1\+4\s*$', text, re.M))
           def ready(p):
               return all((p/n).is_file() for n in ('pubspec.yaml','lib/main.dart','tools/bootstrap_android.sh')) and valid((p/'pubspec.yaml').read_text())
           def done(p):
               with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
                   f.write(f'directory={p}\n')
-              print(f'Flutter project: {p} (2.1.0+3)')
+              print(f'Flutter project: {p} (2.1.1+4)')
           for p in (Path('.'), Path('madrasati_admin')):
               if ready(p):
                   done(p)
                   raise SystemExit(0)
-          archives = sorted(Path('.').glob('*.zip'), key=lambda p: (p.name != 'Madrasati-Admin-v2.1.zip', p.name))
+          archives = sorted(Path('.').glob('*.zip'), key=lambda p: (p.name != 'Madrasati-Admin-v2.1.1.zip', p.name))
           for archive in archives:
               with zipfile.ZipFile(archive) as z:
                   roots = []
@@ -69,7 +69,7 @@ jobs:
                       raise SystemExit('Extracted project validation failed')
                   done(project)
                   raise SystemExit(0)
-          raise SystemExit('Upload Madrasati-Admin-v2.1.zip to repository root. Older versions will not be built.')
+          raise SystemExit('Upload Madrasati-Admin-v2.1.1.zip to repository root. Older versions will not be built.')
           PYTHON
       - uses: actions/setup-java@v6
         with:
