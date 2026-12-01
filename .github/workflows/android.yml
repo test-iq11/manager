@@ -1,132 +1,38 @@
-name: Build Madrasati Admin
+name: Build Taba Android APK
 on:
   workflow_dispatch:
+  push:
+    branches: [main, master]
 permissions:
   contents: read
-concurrency:
-  group: admin-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
-  android:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Locate Flutter project
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Prefer exact project version; do not accidentally build an older ZIP.
-          python3 - <<'PYTHON'
-          import os, re, stat, zipfile
-          from pathlib import Path, PurePosixPath
-          def valid(text):
-              return bool(re.search(r'^name:\s*madrasati_admin\s*$', text, re.M) and re.search(r'^version:\s*2\.1\.12\+15\s*$', text, re.M))
-          def ready(p):
-              return all((p/n).is_file() for n in ('pubspec.yaml','lib/main.dart','tools/bootstrap_android.sh')) and valid((p/'pubspec.yaml').read_text())
-          def done(p):
-              with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-                  f.write(f'directory={p}\n')
-              print(f'Flutter project: {p} (2.1.12+15)')
-          for p in (Path('.'), Path('madrasati_admin')):
-              if ready(p):
-                  done(p)
-                  raise SystemExit(0)
-          archives = sorted((p for p in Path('.').iterdir() if p.is_file() and p.suffix.lower()=='.zip'), key=lambda p: (p.name != 'Madrasati-Admin-v2.1.12.zip', p.name))
-          print('ZIP candidates:', ', '.join(p.name for p in archives) or '(none)')
-          for archive in archives:
-              with zipfile.ZipFile(archive) as z:
-                  roots = []
-                  names = set(z.namelist())
-                  if len(names)!=len(z.infolist()) or len(names)>6000 or sum(m.file_size for m in z.infolist())>150_000_000:
-                      raise SystemExit('Unsafe ZIP size or duplicate paths: '+str(archive))
-                  for n in names:
-                      if n.endswith('pubspec.yaml') and valid(z.read(n).decode('utf-8', errors='replace')):
-                          root = n[:-len('pubspec.yaml')]
-                          if root+'lib/main.dart' in names and root+'tools/bootstrap_android.sh' in names:
-                              roots.append(root)
-                  if not roots:
-                      print('Skipped (wrong project/version):',archive)
-                      continue
-                  if len(roots) != 1:
-                      raise SystemExit('Multiple matching projects inside '+str(archive))
-                  for m in z.infolist():
-                      p = PurePosixPath(m.filename)
-                      if p.is_absolute() or '..' in p.parts or chr(92) in m.filename or stat.S_ISLNK(m.external_attr >> 16):
-                          raise SystemExit('Unsafe archive entry: '+m.filename)
-                  if z.testzip() is not None:
-                      raise SystemExit('Damaged archive: '+str(archive))
-                  target = Path('project_source')
-                  target.mkdir(exist_ok=False)
-                  z.extractall(target)
-                  project = target / roots[0]
-                  if not ready(project):
-                      raise SystemExit('Extracted project validation failed')
-                  done(project)
-                  raise SystemExit(0)
-          raise SystemExit('Upload Madrasati-Admin-v2.1.12.zip to repository root. Older versions will not be built.')
-          PYTHON
-      - name: Test module preparation and SQLite migration
-        working-directory: ${{ steps.project.outputs.directory }}
-        run: |
-          python3 -m pip install --disable-pip-version-check PyYAML
-          python3 tools/test_module_tools.py -v
-          python3 tools/test_lint_patch.py -v
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.35.7'
           channel: stable
-          flutter-version: '3.50.1'
           cache: true
-      - name: Generate compatible Android host
-        working-directory: ${{ steps.project.outputs.directory }}
-        run: bash tools/bootstrap_android.sh
-      - run: flutter --version
-        working-directory: ${{ steps.project.outputs.directory }}
-      - run: flutter pub get
-        working-directory: ${{ steps.project.outputs.directory }}
-      - name: Work around image_picker Android CommentDetector crash
-        working-directory: ${{ steps.project.outputs.directory }}
-        run: python3 tools/patch_image_picker_lint.py
-      - name: Dart formatting check (report only; existing style retained)
-        working-directory: ${{ steps.project.outputs.directory }}
-        run: dart format --output=none lib test
-      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
-        working-directory: ${{ steps.project.outputs.directory }}
-      - run: flutter test
-        working-directory: ${{ steps.project.outputs.directory }}
-      - name: Build signed APK or test APK
-        working-directory: ${{ steps.project.outputs.directory }}
-        env:
-          KEY_B64: ${{ secrets.ADMIN_KEYSTORE_BASE64 }}
-          MADRASATI_ADMIN_STORE_PASSWORD: ${{ secrets.ADMIN_STORE_PASSWORD }}
-          MADRASATI_ADMIN_KEY_ALIAS: ${{ secrets.ADMIN_KEY_ALIAS }}
-          MADRASATI_ADMIN_KEY_PASSWORD: ${{ secrets.ADMIN_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$KEY_B64" ]]; then
-            export MADRASATI_ADMIN_KEYSTORE="$RUNNER_TEMP/admin.jks"
-            printf '%s' "$KEY_B64" | base64 -d > "$MADRASATI_ADMIN_KEYSTORE"
-            trap 'rm -f "$MADRASATI_ADMIN_KEYSTORE"' EXIT
-            flutter build apk --release
-            mkdir -p dist
-            cp build/app/outputs/flutter-apk/app-release.apk dist/Madrasati-Admin.apk
-          else
-            echo '::warning::No admin keystore configured. Building TEST APK only; do not distribute.'
-            flutter build apk --release
-            mkdir -p dist
-            cp build/app/outputs/flutter-apk/app-release.apk dist/Madrasati-Admin-TEST.apk
-          fi
-          sha256sum dist/*.apk > dist/SHA256SUMS.txt
-      - uses: actions/upload-artifact@v7
+      - name: Generate native Android host
+        run: bash tool/bootstrap_android.sh
+      - name: Resolve packages
+        run: flutter pub get
+      - name: Static analysis
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Test image engine and layout
+        run: flutter test
+      - name: Build universal release APK
+        run: flutter build apk --release
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          name: madrasati-admin-apk
-          path: ${{ steps.project.outputs.directory }}/dist/
+          name: Taba-Android-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-          retention-days: 14
