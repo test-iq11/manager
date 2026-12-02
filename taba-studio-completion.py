@@ -554,8 +554,8 @@ s=replace(s,'{double height=92,String? detail})=>SizedBox(height:height','{doubl
 s=replace(s,'child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,color:Colors.white,size:26)','child:wide?Row(children:[Icon(icon,color:Colors.white,size:26),const SizedBox(width:8),Expanded(child:Text(title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontWeight:FontWeight.bold,fontSize:14)))]):Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,color:Colors.white,size:26)')
 s=replace(s,"Row(children:[Expanded(child:bento('المسح السريع'","Row(children:[Expanded(flex:2,child:bento('المسح السريع'")
 s=replace(s,"Expanded(child:Column(children:[bento('استيراد الصور'","Expanded(flex:3,child:Column(children:[bento('استيراد الصور'")
-s=replace(s,"SizedBox(height:120,child:Row(children:[Expanded(child:ToolCard(title:'القص'","SizedBox(height:92,child:Row(children:[Expanded(child:ToolCard(title:'القص'")
-s=replace(s,"Expanded(child:ToolCard(title:'تحسين الصور',icon:Icons.image_outlined,color:const Color(0xff387fbd),onTap:()=>go(6)))","Expanded(flex:2,child:bento('تحسين الصور',Icons.image_outlined,const Color(0xff387fbd),()=>go(6),wide:true))")
+s=replace(s,"SizedBox(height:120,child:Row(children:[Expanded(child:ToolCard(title:'القص'","SizedBox(height:124,child:Row(children:[Expanded(flex:2,child:ToolCard(title:'القص'")
+s=replace(s,"Expanded(child:ToolCard(title:'تحسين الصور',icon:Icons.image_outlined,color:const Color(0xff387fbd),onTap:()=>go(6)))","Expanded(flex:3,child:bento('تحسين الصور',Icons.image_outlined,const Color(0xff387fbd),()=>go(6),height:124,wide:true))")
 s=replace(s,'Future<void> changePaper(Paper paper)async{var pieces','Future<void> changePaper(Paper paper)async{if(paper.fullPage)paper=paper.copy(margin:0,fullFit:false,free:false,guides:false,frameWidth:0,scaleX:1,scaleY:1);var pieces')
 s=replace(s,'if(paper.fullPage&&(!p.paper.fullPage||paper.fullFit!=p.paper.fullFit))','if(paper.fullPage)')
 s=replace(s,'p.paper.copy(fullPage:true,free:false,margin:0,guides:false,scaleX:1,scaleY:1)','p.paper.copy(fullPage:true,fullFit:false,free:false,margin:0,guides:false,frameWidth:0,scaleX:1,scaleY:1)')
@@ -620,3 +620,12 @@ void main(){
 s=(root/'pubspec.yaml').read_text()
 s=replace(s,'version: 2.0.0-dev.2+9','version: 2.0.0-dev.3+10')
 write('pubspec.yaml',s)
+
+# Reserve equal space for the two adjacent tool cards, with extra width for the studio.
+s=(root/'lib/main.dart').read_text()
+s=replace(s,"Expanded(child:ToolCard(title:'محرر الورقة',icon:Icons.dashboard_customize_outlined,color:const Color(0xff5269bc),onTap:()=>go(1)))","Expanded(flex:2,child:ToolCard(title:'محرر الورقة',icon:Icons.dashboard_customize_outlined,color:const Color(0xff5269bc),onTap:()=>go(1)))")
+write('lib/main.dart',s)
+# Keep icons and titles inside the available dimensions on compact screens.
+s=(root/'lib/design.dart').read_text()
+s=replace(s,"Row(children:[Container(width:42,height:42,decoration:BoxDecoration(color:color,borderRadius:BorderRadius.circular(13)),child:Icon(icon,color:Colors.white,size:24)),const Spacer(),Icon(Icons.chevron_left,color:s.onSurfaceVariant,size:18)]),const Spacer(),Text(title,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:14,fontWeight:FontWeight.w600,height:1.35))","LayoutBuilder(builder:(ctx,c)=>Row(children:[Container(width:c.maxWidth<62?34:42,height:42,decoration:BoxDecoration(color:color,borderRadius:BorderRadius.circular(13)),child:Icon(icon,color:Colors.white,size:24)),if(c.maxWidth>=62)...[const Spacer(),Icon(Icons.chevron_left,color:s.onSurfaceVariant,size:18)]])),const SizedBox(height:4),Expanded(child:Align(alignment:AlignmentDirectional.bottomStart,child:Text(title,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:14,fontWeight:FontWeight.w600,height:1.35))))")
+write('lib/design.dart',s)
