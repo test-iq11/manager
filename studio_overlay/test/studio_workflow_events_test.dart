@@ -2,11 +2,20 @@ import 'package:flutter_test/flutter_test.dart';
 import '../lib/advanced_forms_model.dart';
 import '../lib/row_workflow.dart';
 import '../lib/batch_records.dart';
+import '../lib/native_actions.dart';
 Map<String,dynamic> sample()=>AdvancedForms.page('درجات')..['fields']=[
   for(final id in ['score','weight','result']){'id':id,'label':id,'type':'number','required':false,'hidden':false},
 ];
 Map<String,dynamic> action(String a,Map<String,dynamic> extra)=>{'action':a,'mode':'all','conditions':<dynamic>[],...extra};
 void main(){
+  test('teacher tools resolve to distinct native entry points',(){
+    final resolved=['search','student','classroom','analytics','schedule'].map((id)=>NativeActions.resolve('schoolTools/$id')).toList();
+    expect(resolved.toSet().length,5);
+    expect(resolved,['records/search','records/0','records/classroom','records/4','schedule/7']);
+    for(final id in resolved){expect(NativeActions.targets.containsKey(id),true);}
+    expect(NativeActions.enabled('records/search',{'functions':{'0':{'enabled':false}}}),false);
+    expect(NativeActions.enabled('records/classroom',{'functions':{'1':{'enabled':false}}}),false);
+  });
   test('creation event uses field operands, percentage and rounding only on creation',(){
     final p=sample()..[RowWorkflow.key]=[
       action('copy',{'event':'create','target':'result','source':'score'}),
