@@ -523,3 +523,15 @@ void main(){
   });
 }
 ''')
+
+
+# Studio 2 development: additional distinct scan presets; preserve existing theme.
+s=(root/'lib/engine.dart').read_text()
+s=replace(s,'enum ScanMode {original,document,idCard,book,whiteboard,receipt,photo,mono,batch,hd}','enum ScanMode {original,document,idCard,book,whiteboard,receipt,photo,mono,batch,hd,notebook,oldDocument}')
+s=replace(s,'ScanMode.hd=>const EditSpec(contrast:1.05,sharpness:.18)','ScanMode.hd=>const EditSpec(contrast:1.05,sharpness:.18),\n  ScanMode.notebook=>const EditSpec(shadow:true,contrast:1.16,sharpness:.10),\n  ScanMode.oldDocument=>const EditSpec(shadow:true,gray:true,contrast:1.18,brightness:1.06,sharpness:.08)')
+write('lib/engine.dart',s)
+s=(root/'lib/main.dart').read_text()
+s=replace(s,"ScanMode.hd=>'مسح عالي الدقة'","ScanMode.hd=>'مسح عالي الدقة',ScanMode.notebook=>'دفتر مدرسي',ScanMode.oldDocument=>'وثيقة قديمة'")
+s=replace(s,'ScanMode.hd=>Icons.hd_outlined','ScanMode.hd=>Icons.hd_outlined,ScanMode.notebook=>Icons.menu_book,ScanMode.oldDocument=>Icons.description_outlined')
+s=replace(s,"  _=>'تصحيح منظور المستند وتخفيف الظلال.'","  ScanMode.notebook=>'تحسين وضوح خطوط الدفتر مع إزالة الظلال.',\n  ScanMode.oldDocument=>'تحسين الوثائق القديمة الباهتة بالأبيض والرمادي.',\n  _=>'تصحيح منظور المستند وتخفيف الظلال.'")
+write('lib/main.dart',s)
