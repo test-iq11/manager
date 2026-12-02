@@ -335,10 +335,9 @@ EditSpec scanModeEdit(ScanMode mode,{bool second=false})=>switch(mode){
   ScanMode.hd=>const EditSpec(contrast:1.05,sharpness:.18)
 };
 bool isIdentityEdit(EditSpec e)=>''')
-s=replace(s,"final s=decode(request.bytes),m=homography(q);","final s=decode(request.bytes);final whole=validQuad(q)&&List.generate(8,(i)=>q[i]==fullQuad[i]).every((v)=>v);final m=whole?null:homography(q);")
+s=replace(s,"final s=decode(request.bytes),m=homography(q);","final s=decode(request.bytes);final whole=validQuad(q)&&List.generate(8,(i)=>q[i]==fullQuad[i]).every((v)=>v);final m=whole?const <double>[]:homography(q);")
 s=replace(s,"final width=math.max(dist(0,1),dist(2,3)),height=math.max(dist(0,3),dist(1,2));","final width=whole?s.width.toDouble():math.max(dist(0,1),dist(2,3)),height=whole?s.height.toDouble():math.max(dist(0,3),dist(1,2));")
 s=replace(s,"var out=im.Image(width:w,height:h,numChannels:3);\n  for(var y=0;y<h;y++)","var out=whole?(w==s.width&&h==s.height?s:im.copyResize(s,width:w,height:h)):im.Image(width:w,height:h,numChannels:3);\n  if(!whole)for(var y=0;y<h;y++)")
-s=replace(s,"d=m[6]*u+m[7]*v+1;","d=m![6]*u+m[7]*v+1;")
 s=replace(s,"  for(var y=0;y<h;y++){for(var x=0;x<w;x++){\n    final a=out.getPixel","  if(e.shadow||e.gray||e.mono||e.contrast!=1||e.brightness!=1)for(var y=0;y<h;y++){for(var x=0;x<w;x++){\n    final a=out.getPixel")
 write('lib/engine.dart',s)
 s=(root/'lib/model.dart').read_text()
@@ -396,3 +395,9 @@ s=replace(s,"await tester.ensureVisible(find.text('القوالب'));await teste
 # Scroll to the dimensions if the grid is below the viewport.
 s=replace(s,"expect(find.text('85.6 × 54.0 ملم'),findsWidgets);","await tester.scrollUntilVisible(find.text('85.6 × 54.0 ملم').first,150,scrollable:find.byType(Scrollable).first);expect(find.text('85.6 × 54.0 ملم'),findsWidgets);")
 write('test/studio_flow_test.dart',s)
+
+s=(root/'lib/main.dart').read_text()
+s=replace(s,"Future<void> edit(Piece a,{double? rotate,bool adjust=false})","Future<void> edit(Piece a,{double? rotate,bool adjust=false,bool removeShadow=false})")
+s=replace(s,"EditSpec spec=a.edit;Uint8List out;","EditSpec spec=removeShadow?a.edit.copy(shadow:true):a.edit;Uint8List out;")
+s=replace(s,"action('إزالة الظلال',Icons.wb_sunny_outlined,()=>run(()=>edit(a,adjust:true)))","action('إزالة الظلال',Icons.wb_sunny_outlined,()=>run(()=>edit(a,adjust:true,removeShadow:true)))")
+write('lib/main.dart',s)
