@@ -166,7 +166,9 @@ jobs:
         run: bash tool/bootstrap_android.sh
       - name: Resolve dependencies
         working-directory: ${{ steps.locate.outputs.root }}
-        run: flutter pub get --enforce-lockfile
+        run: |
+          flutter pub get
+          flutter pub get --enforce-lockfile
       - name: Analyze Dart
         working-directory: ${{ steps.locate.outputs.root }}
         run: flutter analyze
@@ -186,7 +188,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Taba-1.2.4-Dependency-Lock
+          name: Taba-2.0-dev-Dependency-Lock
           path: ${{ steps.locate.outputs.root }}/pubspec.lock
           if-no-files-found: ignore
       - name: Package exact verified Flutter source

@@ -1058,3 +1058,292 @@ void main(){
   });
 }
 ''')
+
+
+# Studio 2: on-device live camera with a conservative stability gate and quality feedback.
+s=(root/'pubspec.yaml').read_text()
+s=replace(s,'version: 1.2.4+8','version: 2.0.0-dev.2+9')
+s=replace(s,'  image_picker: 1.1.2','  image_picker: 1.1.2\n  camera: 0.11.2+1')
+write('pubspec.yaml',s)
+s=(root/'tool/bootstrap_android.sh').read_text()
+s=replace(s,'p.write_text(s)','''if 'android.permission.CAMERA' not in s:
+    s=s.replace('<application','<uses-permission android:name="android.permission.CAMERA" />\\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\\n    <application',1)
+p.write_text(s)
+gradle=Path('android/app/build.gradle.kts')
+g=gradle.read_text()
+g=g.replace('minSdk = flutter.minSdkVersion','minSdk = maxOf(flutter.minSdkVersion, 24)')
+gradle.write_text(g)''')
+write('tool/bootstrap_android.sh',s)
+write('lib/scan_quality.dart','''import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
+import 'package:image/image.dart' as im;
+import 'engine.dart';
+
+class ScanQuality {
+  final double mean,contrast,sharpness,coverage;
+  const ScanQuality(this.mean,this.contrast,this.sharpness,this.coverage);
+  bool get dark=>mean<45;
+  bool get blank=>contrast<14&&mean>175;
+  bool get blurred=>contrast>24&&sharpness<2.1;
+  bool get document=>coverage>=.19&&coverage<=.93&&contrast>=23&&!dark;
+  String get warning=>dark?'الإضاءة ضعيفة':blank?'تبدو الصفحة فارغة':blurred?'قد تكون الصورة غير واضحة':'';
+}
+ScanQuality assessLuma(Uint8List pixels,int w,int h){
+  if(w<3||h<3||pixels.length!=w*h)return const ScanQuality(0,0,0,0);
+  final sorted=pixels.toList()..sort();
+  final lo=sorted[(sorted.length*.05).floor()],hi=sorted[(sorted.length*.95).floor()];
+  final edges=<int>[for(var x=0;x<w;x++)... [pixels[x],pixels[(h-1)*w+x]],for(var y=1;y<h-1;y++)... [pixels[y*w],pixels[y*w+w-1]]]..sort();
+  final border=edges[edges.length~/2];
+  final threshold=math.max(17.0,math.min(40.0,(hi-lo)*.22));
+  var sum=0,different=0;double lap=0;
+  for(var y=0;y<h;y++){for(var x=0;x<w;x++){
+    final p=pixels[y*w+x];sum+=p;
+    if((p-border).abs()>threshold)different++;
+    if(x>0&&x<w-1&&y>0&&y<h-1)lap+=(4*p-pixels[y*w+x-1]-pixels[y*w+x+1]-pixels[(y-1)*w+x]-pixels[(y+1)*w+x]).abs();
+  }}
+  return ScanQuality(sum/pixels.length,(hi-lo).toDouble(),lap/((w-2)*(h-2)),different/pixels.length);
+}
+double frameDifference(Uint8List a,Uint8List b){
+  if(a.length!=b.length||a.isEmpty)return 255;
+  var sum=0;for(var i=0;i<a.length;i++){sum+=(a[i]-b[i]).abs();}
+  return sum/a.length;
+}
+ScanQuality assessCaptured(Uint8List bytes){
+  final raw=decode(bytes),s=im.copyResize(raw,width:raw.width>=raw.height?320:null,height:raw.height>raw.width?320:null);
+  final p=Uint8List(s.width*s.height);
+  for(var y=0;y<s.height;y++){for(var x=0;x<s.width;x++){p[y*s.width+x]=s.getPixel(x,y).luminance.round().clamp(0,255);}}
+  return assessLuma(p,s.width,s.height);
+}
+''')
+write('lib/scanner.dart','''import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'scan_quality.dart';
+
+class ScanCapture {
+  final Uint8List? bytes;
+  final bool useSystem;
+  const ScanCapture(this.bytes):useSystem=false;
+  const ScanCapture.systemCamera():bytes=null,useSystem=true;
+}
+class LiveScanner extends StatefulWidget {
+  final String title;
+  final int quality;
+  final bool document;
+  const LiveScanner({super.key,required this.title,required this.quality,required this.document});
+  @override State<LiveScanner> createState()=>_LiveScannerState();
+}
+class _LiveScannerState extends State<LiveScanner> with WidgetsBindingObserver {
+  CameraController? controller;
+  bool starting=false,capturing=false,automatic=false,torch=false,streamAvailable=true;
+  double minZoom=1,maxZoom=1,zoom=1;
+  String? error;
+  String status='وجّه الكاميرا نحو الورقة';
+  ScanQuality? frameQuality;
+  Uint8List? previous;
+  int stable=0,epoch=0;
+  DateTime lastFrame=DateTime.fromMillisecondsSinceEpoch(0);
+  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);unawaited(initialize());}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);epoch++;final c=controller;controller=null;if(c!=null)unawaited(c.dispose());super.dispose();}
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    final c=controller;
+    if(state==AppLifecycleState.resumed){if(c==null&&!starting)unawaited(initialize());}
+    else if((state==AppLifecycleState.inactive||state==AppLifecycleState.paused||state==AppLifecycleState.detached)&&c!=null&&c.value.isInitialized){
+      epoch++;controller=null;stable=0;previous=null;
+      unawaited(c.dispose());if(mounted)setState((){torch=false;starting=false;});
+    }
+  }
+  Future<void> initialize()async{
+    if(starting||controller!=null)return;
+    final token=++epoch;setState((){starting=true;error=null;streamAvailable=true;});
+    CameraController? c;
+    try{
+      final cameras=await availableCameras();
+      if(cameras.isEmpty)throw StateError('لا توجد كاميرا متاحة');
+      final back=cameras.firstWhere((a)=>a.lensDirection==CameraLensDirection.back,orElse:()=>cameras.first);
+      c=CameraController(back,widget.quality>=4200?ResolutionPreset.max:widget.quality>=3000?ResolutionPreset.ultraHigh:ResolutionPreset.veryHigh,enableAudio:false,imageFormatGroup:ImageFormatGroup.yuv420);
+      await c.initialize();
+      if(!mounted||token!=epoch){await c.dispose();return;}
+      var low=1.0,high=1.0;
+      try{low=await c.getMinZoomLevel();high=math.min(8.0,await c.getMaxZoomLevel());}catch(_){}
+      if(!mounted||token!=epoch){await c.dispose();return;}
+      final ready=c;
+      setState((){controller=ready;minZoom=low;maxZoom=math.max(low,high);zoom=low;starting=false;});
+      await startStream();
+    }catch(e){
+      if(c!=null&&controller!=c){try{await c.dispose();}catch(_){}}
+      if(mounted&&token==epoch)setState((){starting=false;error='تعذر تشغيل الكاميرا الداخلية: '+e.toString();});
+    }
+  }
+  Future<void> startStream()async{
+    final c=controller;if(c==null||!c.value.isInitialized||c.value.isStreamingImages)return;
+    try{await c.startImageStream(onFrame);}
+    catch(_){if(mounted)setState((){streamAvailable=false;automatic=false;status='المسح اليدوي متاح؛ بث المعاينة غير مدعوم على هذا الجهاز';});}
+  }
+  void onFrame(CameraImage frame){
+    if(!mounted||capturing||controller==null||frame.planes.isEmpty)return;
+    final now=DateTime.now();if(now.difference(lastFrame).inMilliseconds<230)return;lastFrame=now;
+    final plane=frame.planes.first,step=plane.bytesPerPixel??1;
+    const w=48,h=36;
+    final bytes=Uint8List(w*h);
+    for(var y=0;y<h;y++){final row=(y*(frame.height-1)~/ (h-1))*plane.bytesPerRow;for(var x=0;x<w;x++){
+      final index=row+(x*(frame.width-1)~/(w-1))*step;
+      if(index>=plane.bytes.length)return;bytes[y*w+x]=plane.bytes[index];
+    }}
+    final quality=assessLuma(bytes,w,h),diff=previous==null?255.0:frameDifference(previous!,bytes);
+    previous=bytes;
+    final ready=quality.document&&!quality.blurred;
+    stable=ready&&diff<3.8?stable+1:0;
+    setState((){frameQuality=quality;status=quality.dark?'زد الإضاءة':!widget.document?'اضغط زر الالتقاط':!quality.document?'أظهر حدود الورقة كاملة':stable>=4?'الورقة ثابتة':'ثبّت الهاتف';});
+    if(automatic&&widget.document&&stable>=5&&ready){stable=0;unawaited(capture());}
+  }
+  Future<void> capture()async{
+    final c=controller;if(c==null||capturing||!c.value.isInitialized)return;
+    setState((){capturing=true;status='التقاط الصورة';});
+    var accepted=false;
+    try{
+      if(c.value.isStreamingImages)await c.stopImageStream();
+      final file=await c.takePicture();
+      Uint8List bytes;
+      try{bytes=await file.readAsBytes();}finally{try{await File(file.path).delete();}catch(_){}}
+      if(!mounted||controller!=c)return;
+      final quality=await compute(assessCaptured,bytes);
+      if(!mounted||controller!=c)return;
+      final warning=quality.blank&&!widget.document?'':quality.warning;
+      if(warning.isNotEmpty){
+        final keep=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text(warning),content:const Text('يمكنك إعادة الالتقاط أو اعتماد الصورة كما هي.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('إعادة الالتقاط')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('اعتماد'))]));
+        if(keep!=true){if(mounted)setState(()=>automatic=false);return;}
+      }
+      if(!mounted)return;accepted=true;Navigator.pop(context,ScanCapture(bytes));
+    }catch(e){if(mounted)setState((){status='تعذر الالتقاط: '+e.toString();automatic=false;});}
+    finally{
+      if(mounted&&!accepted){setState((){capturing=false;stable=0;previous=null;});await startStream();}
+    }
+  }
+  Future<void> toggleTorch()async{
+    final c=controller;if(c==null||capturing)return;
+    try{await c.setFlashMode(torch?FlashMode.off:FlashMode.torch);if(mounted)setState(()=>torch=!torch);}
+    catch(_){if(mounted)setState(()=>status='الفلاش غير متاح على هذه الكاميرا');}
+  }
+  Future<void> focus(Offset point)async{
+    final c=controller;if(c==null||capturing)return;
+    try{if(c.value.focusPointSupported)await c.setFocusPoint(point);if(c.value.exposurePointSupported)await c.setExposurePoint(point);}
+    catch(_){if(mounted)setState(()=>status='التركيز اليدوي غير مدعوم');}
+  }
+  Future<void> applyZoom(double value)async{
+    final c=controller;if(c==null||capturing)return;
+    try{await c.setZoomLevel(value);}catch(_){if(mounted)setState(()=>status='تعذر تغيير التقريب');}
+  }
+  @override Widget build(BuildContext context){
+    final c=controller,ready=c!=null&&c.value.isInitialized;
+    return Scaffold(appBar:AppBar(title:Text(widget.title),actions:[IconButton(tooltip:'الكاميرا الأصلية',onPressed:capturing?null:()=>Navigator.pop(context,const ScanCapture.systemCamera()),icon:const Icon(Icons.camera_alt_outlined))]),body:SafeArea(child:Column(children:[
+      Expanded(child:ColoredBox(color:Colors.black,child:Center(child:ready?CameraPreview(c,child:LayoutBuilder(builder:(ctx,b)=>GestureDetector(behavior:HitTestBehavior.opaque,onTapDown:(d)=>focus(Offset((d.localPosition.dx/b.maxWidth).clamp(0.0,1.0),(d.localPosition.dy/b.maxHeight).clamp(0.0,1.0))),child:CustomPaint(painter:_ScanGuide(stable>=4),child:const SizedBox.expand())))):starting?const CircularProgressIndicator():Padding(padding:const EdgeInsets.all(20),child:Column(mainAxisSize:MainAxisSize.min,children:[Text(error??'الكاميرا غير متاحة',style:const TextStyle(color:Colors.white),textAlign:TextAlign.center),const SizedBox(height:12),OutlinedButton(onPressed:()=>initialize(),child:const Text('إعادة المحاولة')),OutlinedButton(onPressed:()=>Navigator.pop(context,const ScanCapture.systemCamera()),child:const Text('استخدام كاميرا الهاتف'))]))))),
+      if(capturing)const LinearProgressIndicator(),
+      Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Column(children:[
+        Text(status,textAlign:TextAlign.center),
+        if(frameQuality!=null&&widget.document)LinearProgressIndicator(value:math.min(1.0,stable/5),minHeight:3),
+        if(widget.document)SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('التقاط تلقائي عند الثبات'),subtitle:const Text('عند ظهور حدود الورقة؛ يمكنك الالتقاط يدوياً دائماً'),value:automatic,onChanged:!ready||!streamAvailable||capturing?null:(v)=>setState((){automatic=v;stable=0;})),
+        if(maxZoom>minZoom)Row(children:[const Icon(Icons.zoom_in),Expanded(child:Slider(value:zoom.clamp(minZoom,maxZoom),min:minZoom,max:maxZoom,onChanged:!ready||capturing?null:(v)=>setState(()=>zoom=v),onChangeEnd:applyZoom)),Text(zoom.toStringAsFixed(1)+'×')]),
+        Row(mainAxisAlignment:MainAxisAlignment.spaceEvenly,children:[
+          IconButton.filledTonal(tooltip:'الفلاش',onPressed:!ready||capturing?null:toggleTorch,icon:Icon(torch?Icons.flash_on:Icons.flash_off)),
+          FilledButton.icon(onPressed:!ready||capturing?null:capture,icon:const Icon(Icons.camera),label:const Text('التقاط')),
+          IconButton.filledTonal(tooltip:'كاميرا النظام',onPressed:capturing?null:()=>Navigator.pop(context,const ScanCapture.systemCamera()),icon:const Icon(Icons.switch_camera_outlined))
+        ]),const SizedBox(height:8)
+      ]))
+    ])));
+  }
+}
+class _ScanGuide extends CustomPainter{
+  final bool ready;const _ScanGuide(this.ready);
+  @override void paint(Canvas canvas,Size size){
+    final rect=Rect.fromLTWH(size.width*.10,size.height*.10,size.width*.80,size.height*.80);
+    final pen=Paint()..color=ready?Colors.greenAccent:Colors.white70..strokeWidth=3..style=PaintingStyle.stroke;
+    canvas.drawRRect(RRect.fromRectAndRadius(rect,const Radius.circular(16)),pen);
+  }
+  @override bool shouldRepaint(covariant _ScanGuide old)=>ready!=old.ready;
+}
+''')
+s=(root/'lib/main.dart').read_text()
+s=replace(s,"import 'pdf_tools.dart';","import 'pdf_tools.dart';\nimport 'scanner.dart';")
+s=replace(s,'''      final file=await ImagePicker().pickImage(source:ImageSource.camera,maxWidth:qualityLimit.toDouble(),maxHeight:qualityLimit.toDouble(),imageQuality:qualityLimit==1600?88:95);
+      if(file==null)return;
+      final before=p.pieces.length;
+      try{await addSource(await file.readAsBytes(),crop:crop,mode:mode);}finally{try{await File(file.path).delete();}catch(_){}}''','''      final captured=await Navigator.push<ScanCapture>(context,MaterialPageRoute(builder:(_)=>LiveScanner(title:scanTitle(mode),quality:qualityLimit,document:mode!=ScanMode.photo&&mode!=ScanMode.original&&mode!=ScanMode.book)));
+      if(captured==null||!mounted)return;
+      Uint8List? bytes=captured.bytes;
+      if(captured.useSystem){
+        final file=await ImagePicker().pickImage(source:ImageSource.camera,maxWidth:qualityLimit.toDouble(),maxHeight:qualityLimit.toDouble(),imageQuality:qualityLimit==1600?88:95);
+        if(file==null)return;
+        try{bytes=await file.readAsBytes();}finally{try{await File(file.path).delete();}catch(_){}}
+      }
+      if(bytes==null||!mounted)return;
+      final before=p.pieces.length;
+      await addSource(bytes,crop:crop,mode:mode);''')
+write('lib/main.dart',s)
+# A confidence-gated suggestion for the manual book dewarp control.
+s=(root/'lib/engine.dart').read_text()
+s+='''
+double? estimateCurvature(ProcessRequest request){
+  final crop=decode(processImage(ProcessRequest(request.bytes,EditSpec(quad:request.edit.quad))));
+  final s=im.copyResize(crop,width:240);
+  final h=s.height,w=s.width;if(h<55)return null;
+  List<double> profile(double left,double right){
+    final a=(w*left).round(),b=(w*right).round();
+    final raw=List<double>.generate(h,(y){double sum=0;for(var x=a;x<b;x++){sum+=255-s.getPixel(x,y).luminance;}return sum/math.max(1,b-a);});
+    return List<double>.generate(h,(y){
+      final from=math.max(0,y-5),to=math.min(h-1,y+5);double avg=0;for(var i=from;i<=to;i++){avg+=raw[i];}
+      return raw[y]-avg/(to-from+1);
+    });
+  }
+  final a=profile(.10,.24),b=profile(.76,.90),center=profile(.42,.58);
+  final edge=List<double>.generate(h,(i)=>(a[i]+b[i])/2);
+  final maxShift=math.max(2,(h*.075).round()),start=(h*.20).round(),end=(h*.80).round();
+  double correlation(int shift){
+    double cross=0,aa=0,bb=0;
+    for(var y=start;y<end;y++){final k=y+shift;if(k<0||k>=h)continue;final x=edge[y],z=center[k];cross+=x*z;aa+=x*x;bb+=z*z;}
+    return aa<10||bb<10?0:cross/math.sqrt(aa*bb);
+  }
+  final base=correlation(0);double best=base;var shift=0;
+  for(var i=-maxShift;i<=maxShift;i++){final score=correlation(i);if(score>best){best=score;shift=i;}}
+  if(shift==0||best<.32||best-base<.12)return null;
+  return (shift/(h*.055)).clamp(-1.0,1.0).toDouble();
+}
+'''
+write('lib/engine.dart',s)
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,'  List<Offset> points(Size s)=>','''  Future<void> autoCurvature()async{
+    if(thumb==null||busy)return;
+    setState((){busy=true;previewError=null;});
+    double? value;
+    try{value=await compute(estimateCurvature,ProcessRequest(thumb!,spec));}
+    catch(e){if(mounted)setState(()=>previewError='تعذر تقدير الانحناء: '+e.toString());}
+    finally{if(mounted)setState(()=>busy=false);}
+    if(!mounted)return;
+    if(value==null){setState(()=>previewError='لم يظهر انحناء موثوق. يمكنك ضبطه يدوياً.');return;}
+    changeSpec(()=>spec=spec.copy(curvature:value));
+  }
+  List<Offset> points(Size s)=>''')
+s=replace(s,"const Text('ضبط يدوي لتقويم انحناء سطور الكتاب، بعد ضبط إطار القص.'),","const Text('تقدير مساعد يعتمد على سطور النص؛ راجع النتيجة أو اضبطها يدوياً.'),\n      OutlinedButton.icon(onPressed:busy||thumb==null?null:autoCurvature,icon:const Icon(Icons.auto_fix_high),label:const Text('تقدير الانحناء'))," )
+write('lib/editor.dart',s)
+write('test/scan_quality_test.dart','''import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:taba/scan_quality.dart';
+void main(){
+  test('Document detection responds to a paper-shaped high contrast region',(){
+    const w=48,h=36;final pixels=Uint8List(w*h)..fillRange(0,w*h,30);
+    for(var y=6;y<30;y++){for(var x=8;x<40;x++){pixels[y*w+x]=220;}}
+    final q=assessLuma(pixels,w,h);expect(q.document,isTrue);expect(q.dark,isFalse);
+  });
+  test('Frame difference distinguishes stable samples and movement',(){
+    final a=Uint8List.fromList([0,10,20]),b=Uint8List.fromList([0,11,21]),c=Uint8List.fromList([100,90,80]);
+    expect(frameDifference(a,b),lessThan(2));expect(frameDifference(a,c),greaterThan(40));
+  });
+  test('Blank and dark scans are identified without OCR',(){
+    final blank=Uint8List(100)..fillRange(0,100,240),dark=Uint8List(100)..fillRange(0,100,15);
+    expect(assessLuma(blank,10,10).blank,isTrue);expect(assessLuma(dark,10,10).dark,isTrue);
+  });
+}
+''')
