@@ -37,6 +37,33 @@ void main() {
     expect((p['rows'][0]['values'] as Map)['grade'],45);
     expect((p['rows'][1]['values'] as Map)['grade'],98);
   });
+  test('AND and OR queries retain original order and avoid duplicates', () {
+    final p = sample();
+    const conditions = [BatchCondition('grade','lt','٥٠'), BatchCondition('group','eq','أ')];
+    expect(BatchRecords.query(p, conditions).map((r) => r['id']), ['row_one']);
+    expect(BatchRecords.query(p, conditions, matchAll:false).map((r) => r['id']), ['row_one','row_two']);
+    expect((p['rows'][0]['values'] as Map)['grade'],45);
+  });
+  test('all clauses are validated including hidden fields and empty queries', () {
+    final p = sample();
+    expect(() => BatchRecords.query(p, []), throwsFormatException);
+    expect(() => BatchRecords.query(p, const [
+      BatchCondition('group','eq','غير موجود'),
+      BatchCondition('secret','eq','keep'),
+    ]), throwsFormatException);
+    expect(() => BatchRecords.query(p, List.filled(11,const BatchCondition('group','eq','أ'))),
+      throwsFormatException);
+  });
+  test('multi-condition batch only changes selected rows and preserves source', () {
+    final p = sample();
+    final q = BatchRecords.prepare(p, filter:'group', comparison:'eq', matchValue:'أ',
+      additional:const [BatchCondition('grade','lt','50')],
+      target:'grade', action:'add', value:'5');
+    expect(q['rows'][0]['values']['grade'],50);
+    expect(q['rows'][1]['values']['grade'],98);
+    expect(q['rows'][2]['values']['grade'],70);
+    expect(p['rows'][0]['values']['grade'],45);
+  });
   test('reject division by zero and hidden target', () {
     final p=sample();
     for (final action in ['divide','set']) {
