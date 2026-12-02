@@ -113,7 +113,6 @@ s=replace(s,'    override fun onPostResume() {','''    private fun pdfMemory(): 
 write('tool/android_overlay/MainActivity.kt',s)
 write('lib/native_pdf.dart','''import 'dart:io';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
