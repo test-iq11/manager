@@ -401,3 +401,125 @@ s=replace(s,"Future<void> edit(Piece a,{double? rotate,bool adjust=false})","Fut
 s=replace(s,"EditSpec spec=a.edit;Uint8List out;","EditSpec spec=removeShadow?a.edit.copy(shadow:true):a.edit;Uint8List out;")
 s=replace(s,"action('إزالة الظلال',Icons.wb_sunny_outlined,()=>run(()=>edit(a,adjust:true)))","action('إزالة الظلال',Icons.wb_sunny_outlined,()=>run(()=>edit(a,adjust:true,removeShadow:true)))")
 write('lib/main.dart',s)
+
+# Live adjustment previews: a serial latest-value queue, independent from full-resolution save.
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,"import 'dart:math' as math;","import 'dart:async';\nimport 'dart:math' as math;\nimport 'live_preview.dart';")
+s=replace(s,"int viewTurns=0;","int viewTurns=0;\n  bool previewWorking=false;String? previewError;\n  late final LivePreviewQueue<EditSpec,Uint8List> live=LivePreviewQueue<EditSpec,Uint8List>(\n    process:(value)=>compute(processImage,ProcessRequest(thumb!,value)),\n    onResult:(data){if(mounted&&!busy)setState(()=>preview=data);},\n    onError:(e){if(mounted&&!busy)setState(()=>previewError='تعذر تحديث المعاينة: $e');},\n    onActivity:(working){if(mounted&&!busy)setState(()=>previewWorking=working);},\n  );\n  void changeSpec(VoidCallback change){setState((){change();previewError=null;if(widget.adjustOnly)showPreview=true;});if(widget.adjustOnly&&thumb!=null)live.submit(spec);}\n")
+s=replace(s,"if(widget.adjustOnly&&!isIdentityEdit(spec)){await render();}else if(!widget.adjustOnly&&widget.autoDetect){await auto();}","if(widget.adjustOnly){setState((){preview=t;showPreview=true;});if(!isIdentityEdit(spec))live.submit(spec);}else if(widget.autoDetect){await auto();}")
+s=replace(s,"@override void dispose(){image?.dispose();super.dispose();}","@override void dispose(){live.close();image?.dispose();super.dispose();}")
+# Save is independent; prevent stale preview tasks from racing the full-resolution render.
+a=s.index("  Future<void> render(");b=s.index("  List<Offset> points",a)
+s=s[:a]+'''  Future<void> render({bool finish=false,bool another=false})async{
+    if(busy||thumb==null)return;
+    if(!validQuad(spec.quad)){setState(()=>error='إطار القص غير صالح');return;}
+    if(widget.adjustOnly&&!finish){live.submit(spec);return;}
+    final chosen=spec;
+    setState((){busy=true;error=null;previewError=null;});
+    try{
+      if(widget.adjustOnly)await live.cancelPendingAndDrain();
+      if(!mounted)return;
+      if(finish&&widget.normalizeLimit!=null){normalized??=await compute(normalizeWithQuality,NormalizeRequest(widget.source,widget.normalizeLimit!));}
+      if(!mounted)return;
+      final data=finish&&normalized!=null&&isIdentityEdit(chosen)?normalized!:await compute(processImage,ProcessRequest(finish?(normalized??widget.source):thumb!,chosen));
+      if(!mounted)return;
+      if(finish){Navigator.pop(context,CropResult(chosen,data,another,normalizedSource:normalized));}
+      else{setState((){preview=data;showPreview=true;});}
+    }catch(e){if(mounted)setState(()=>error='$e');}
+    finally{if(mounted)setState((){busy=false;previewWorking=false;});}
+  }
+'''+s[b:]
+s=replace(s,"(v)=>setState(()=>change(v))","(v)=>changeSpec(()=>change(v))")
+s=replace(s,"()=>setState((){spec=const EditSpec();showPreview=false;})","()=>changeSpec((){spec=widget.adjustOnly?EditSpec(quad:List.of(widget.initial.quad)):const EditSpec();showPreview=false;})")
+s=replace(s,"onChanged:busy?null:(v){setState(()=>spec=spec.copy(shadow:v));if(thumb!=null)render();}","onChanged:busy?null:(v)=>changeSpec(()=>spec=spec.copy(shadow:v))")
+for old in ["(_)=>setState(()=>spec=spec.copy(gray:false,mono:false))","(v)=>setState(()=>spec=spec.copy(gray:v,mono:false))","(v)=>setState(()=>spec=spec.copy(mono:v,gray:false))","()=>setState(()=>spec=spec.copy(angle:(spec.angle+90)%360))","()=>setState(()=>spec=spec.copy(angle:(spec.angle-90)%360))"]:
+    s=replace(s,old,old.replace("setState(","changeSpec("))
+s=replace(s,"OutlinedButton.icon(onPressed:busy||thumb==null?null:()=>widget.adjustOnly?render():showPreview?setState(()=>showPreview=false):render(),icon:Icon(widget.adjustOnly?Icons.refresh:showPreview?Icons.crop:Icons.visibility),label:Text(widget.adjustOnly?'تحديث المعاينة':showPreview?'تحرير':'معاينة'))","if(!widget.adjustOnly)OutlinedButton.icon(onPressed:busy||thumb==null?null:()=>showPreview?setState(()=>showPreview=false):render(),icon:Icon(showPreview?Icons.crop:Icons.visibility),label:Text(showPreview?'تحرير':'معاينة'))")
+s=replace(s,"if(busy)const LinearProgressIndicator(),if(error!=null)","SizedBox(height:3,child:busy||previewWorking?const LinearProgressIndicator():null),if(previewError!=null&&!busy)Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Text(previewError!,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:Theme.of(context).colorScheme.error))),if(error!=null)")
+s=replace(s,"Image.memory(preview!,fit:BoxFit.contain)","Image.memory(preview!,fit:BoxFit.contain,gaplessPlayback:true)")
+s=replace(s,"Padding(padding:const EdgeInsets.symmetric(horizontal:8),child:Wrap(spacing:6,children:[","Padding(padding:const EdgeInsets.symmetric(horizontal:8),child:Wrap(spacing:6,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,children:[if(widget.adjustOnly)Chip(avatar:Icon(previewWorking?Icons.sync:Icons.visibility_outlined,size:18),label:Text(previewWorking?'تحديث مباشر…':'معاينة مباشرة'))," )
+write('lib/editor.dart',s)
+write('lib/live_preview.dart','''import 'dart:async';
+
+/// Coalesces rapid changes and limits preview work to one task at a time.
+/// Intermediate results can be shown while dragging; the newest input is always
+/// processed last. Closing or draining invalidates late results.
+class LivePreviewQueue<I,O> {
+  LivePreviewQueue({required this.process,required this.onResult,required this.onError,
+    required this.onActivity,this.interval=const Duration(milliseconds:100)});
+  final Future<O> Function(I) process;
+  final void Function(O) onResult;
+  final void Function(Object) onError;
+  final void Function(bool) onActivity;
+  final Duration interval;
+  Timer? _timer;
+  Future<void>? _running;
+  I? _next;
+  bool _hasNext=false,_closed=false,_active=false;
+  int _epoch=0;
+  void _activity(bool value){if(_active==value)return;_active=value;if(!_closed)onActivity(value);}
+  void submit(I value){
+    if(_closed)return;
+    _next=value;_hasNext=true;_activity(true);_schedule();
+  }
+  void _schedule(){
+    if(_closed||!_hasNext||_timer!=null||_running!=null)return;
+    _timer=Timer(interval,(){
+      _timer=null;
+      if(_closed||!_hasNext)return;
+      final input=_next as I,epoch=_epoch;
+      _next=null;_hasNext=false;
+      _running=_execute(input,epoch);
+    });
+  }
+  Future<void> _execute(I value,int epoch)async{
+    try{
+      // Ensure assignment of _running precedes even a synchronous process error.
+      final result=await Future<O>.sync(()=>process(value));
+      if(!_closed&&epoch==_epoch)onResult(result);
+    }catch(e){if(!_closed&&epoch==_epoch)onError(e);}
+    finally{
+      _running=null;
+      if(!_closed){if(_hasNext){_schedule();}else{_activity(false);}}
+    }
+  }
+  Future<void> cancelPendingAndDrain()async{
+    _epoch++;_timer?.cancel();_timer=null;_next=null;_hasNext=false;
+    final running=_running;if(running!=null)await running;
+    _activity(false);
+  }
+  void close(){_closed=true;_epoch++;_timer?.cancel();_timer=null;_next=null;_hasNext=false;}
+}
+''')
+write('test/live_preview_test.dart','''import 'dart:async';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:taba/live_preview.dart';
+
+Future<void> tick()=>Future<void>.delayed(Duration.zero);
+void main(){
+  test('Live preview coalesces input and serializes processing',()async{
+    final calls=<int>[],results=<int>[],states=<bool>[],errors=<Object>[];
+    final gates=<Completer<int>>[];
+    final q=LivePreviewQueue<int,int>(interval:Duration.zero,process:(v){calls.add(v);final c=Completer<int>();gates.add(c);return c.future;},
+      onResult:results.add,onActivity:states.add,onError:errors.add);
+    addTearDown(q.close);
+    q.submit(1);q.submit(2);await tick();expect(calls,[2]);
+    q.submit(3);q.submit(4);await tick();expect(calls,[2]);
+    gates.first.complete(20);await tick();await tick();expect(calls,[2,4]);expect(results,[20]);
+    gates.last.complete(40);await tick();expect(results,[20,40]);expect(states,[true,false]);expect(errors,isEmpty);
+  });
+  test('Saving drains preview and suppresses obsolete results',()async{
+    final results=<int>[],calls=<int>[];final gate=Completer<int>();
+    final q=LivePreviewQueue<int,int>(interval:Duration.zero,process:(v){calls.add(v);return gate.future;},onResult:results.add,onActivity:(_){},onError:(e)=>fail('$e'));
+    addTearDown(q.close);
+    q.submit(1);await tick();q.submit(2);
+    final drained=q.cancelPendingAndDrain();gate.complete(10);await drained;await tick();
+    expect(results,isEmpty);expect(calls,[1]);
+  });
+  test('Closing prevents late callbacks',()async{
+    final results=<int>[];final gate=Completer<int>();
+    final q=LivePreviewQueue<int,int>(interval:Duration.zero,process:(_)=>gate.future,onResult:results.add,onActivity:(_){},onError:(e)=>fail('$e'));
+    q.submit(1);await tick();q.close();gate.complete(10);await tick();expect(results,isEmpty);
+  });
+}
+''')
