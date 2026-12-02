@@ -535,3 +535,128 @@ s=replace(s,"ScanMode.hd=>'مسح عالي الدقة'","ScanMode.hd=>'مسح ع
 s=replace(s,'ScanMode.hd=>Icons.hd_outlined','ScanMode.hd=>Icons.hd_outlined,ScanMode.notebook=>Icons.menu_book,ScanMode.oldDocument=>Icons.description_outlined')
 s=replace(s,"  _=>'تصحيح منظور المستند وتخفيف الظلال.'","  ScanMode.notebook=>'تحسين وضوح خطوط الدفتر مع إزالة الظلال.',\n  ScanMode.oldDocument=>'تحسين الوثائق القديمة الباهتة بالأبيض والرمادي.',\n  _=>'تصحيح منظور المستند وتخفيف الظلال.'")
 write('lib/main.dart',s)
+
+
+# Studio 2: backwards compatible non-destructive tone and manual curvature controls.
+s=(root/'lib/model.dart').read_text()
+s=replace(s,'final double brightness, contrast, angle, sharpness, denoise;','final double brightness, contrast, angle, sharpness, denoise;\n  final double exposure, saturation, warmth, highlights, shadows, gamma, curvature;')
+s=replace(s,'this.denoise=0,this.gray=false','this.denoise=0,this.exposure=0,this.saturation=1,this.warmth=0,this.highlights=0,this.shadows=0,this.gamma=1,this.curvature=0,this.gray=false')
+s=replace(s,'double? denoise,bool? gray','double? denoise,double? exposure,double? saturation,double? warmth,double? highlights,double? shadows,double? gamma,double? curvature,bool? gray')
+s=replace(s,'denoise:denoise??this.denoise,gray:','denoise:denoise??this.denoise,exposure:exposure??this.exposure,saturation:saturation??this.saturation,warmth:warmth??this.warmth,highlights:highlights??this.highlights,shadows:shadows??this.shadows,gamma:gamma??this.gamma,curvature:curvature??this.curvature,gray:')
+s=replace(s,"'denoise':denoise,'gray':gray","'denoise':denoise,'exposure':exposure,'saturation':saturation,'warmth':warmth,'highlights':highlights,'shadows':shadows,'gamma':gamma,'curvature':curvature,'gray':gray")
+s=replace(s,"denoise:(j['denoise'] as num).toDouble(),gray:","denoise:(j['denoise'] as num).toDouble(),exposure:_setting(j,'exposure',0,-2,2),saturation:_setting(j,'saturation',1,0,2),warmth:_setting(j,'warmth',0,-1,1),highlights:_setting(j,'highlights',0,-1,1),shadows:_setting(j,'shadows',0,-1,1),gamma:_setting(j,'gamma',1,.5,2),curvature:_setting(j,'curvature',0,-1,1),gray:")
+s=replace(s,'class EditSpec {', '''double _setting(Map<String,dynamic> j,String key,double fallback,double lo,double hi){
+  final v=j[key];return v is num&&v.isFinite?v.clamp(lo,hi).toDouble():fallback;
+}
+class EditSpec {''')
+s=replace(s,'  Map<String,dynamic> toJson()=>{\'quad\':quad','  bool get advancedIdentity=>exposure==0&&saturation==1&&warmth==0&&highlights==0&&shadows==0&&gamma==1&&curvature==0;\n  Map<String,dynamic> toJson()=>{\'quad\':quad')
+write('lib/model.dart',s)
+s=(root/'lib/engine.dart').read_text()
+s=replace(s,'&& !e.shadow;','&& !e.shadow && e.advancedIdentity;')
+s=replace(s,'  // Low-resolution background estimation, followed by local normalization.','  if(!e.advancedIdentity)out=applyAdvancedImage(out,e);\n  // Low-resolution background estimation, followed by local normalization.')
+s+='''
+// Inverse smooth warp; preserves all four edges and uses bilinear sampling.
+// Manual correction is deliberately adjustable rather than guessing book shape.
+im.Image applyAdvancedImage(im.Image src,EditSpec e){
+  final w=src.width,h=src.height;
+  final c=e.curvature.clamp(-1.0,1.0).toDouble();
+  final gain=math.pow(2,e.exposure.clamp(-2.0,2.0)).toDouble();
+  final sat=e.saturation.clamp(0.0,2.0).toDouble();
+  final warmth=e.warmth.clamp(-1.0,1.0).toDouble()*32;
+  final gamma=e.gamma.clamp(.5,2.0).toDouble();
+  final tone=List<double>.generate(256,(i){
+    final t=i/255;
+    final v=(t*gain+e.shadows.clamp(-1.0,1.0)*.35*(1-t)*(1-t)+e.highlights.clamp(-1.0,1.0)*.35*t*t).clamp(0.0,1.0);
+    return 255*math.pow(v,1/gamma).toDouble();
+  });
+  final out=im.Image(width:w,height:h,numChannels:3);
+  for(var y=0;y<h;y++){
+    final v=y/(h-1);
+    for(var x=0;x<w;x++){
+      final u=x/(w-1);
+      final sy=((v+c*.48*math.sin(math.pi*u)*v*(1-v))*(h-1)).clamp(0.0,(h-1).toDouble()).toDouble();
+      final y0=sy.floor(),y1=math.min(h-1,y0+1),f=sy-y0;
+      final a=src.getPixel(x,y0),b=src.getPixel(x,y1);
+      double sample(num a,num b)=>tone[(a*(1-f)+b*f).round().clamp(0,255).toInt()];
+      final r=sample(a.r,b.r),g=sample(a.g,b.g),bl=sample(a.b,b.b);
+      final lum=.2126*r+.7152*g+.0722*bl;
+      out.setPixelRgb(x,y,(lum+(r-lum)*sat+warmth).clamp(0,255),(lum+(g-lum)*sat).clamp(0,255),(lum+(bl-lum)*sat-warmth).clamp(0,255));
+    }
+  }
+  return out;
+}
+'''
+write('lib/engine.dart',s)
+s=(root/'lib/main.dart').read_text()
+s=replace(s,'لا يوجد تصحيح انحناء الكتاب بعد.','يمكن تصحيح الانحناء يدوياً من أدوات المعالجة.')
+write('lib/main.dart',s)
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,'  void changeSpec(VoidCallback change){setState((){change();previewError=null;if(widget.adjustOnly)showPreview=true;});if(widget.adjustOnly&&thumb!=null)live.submit(spec);}', '''  final undoStack=<EditSpec>[],redoStack=<EditSpec>[];
+  bool compareOriginal=false;
+  void changeSpec(VoidCallback change){
+    setState((){
+      undoStack.add(spec);if(undoStack.length>60)undoStack.removeAt(0);
+      redoStack.clear();change();compareOriginal=false;previewError=null;
+      if(widget.adjustOnly)showPreview=true;
+    });
+    if(widget.adjustOnly&&thumb!=null)live.submit(spec);
+  }
+  void travelHistory(bool undo){
+    final from=undo?undoStack:redoStack,to=undo?redoStack:undoStack;
+    if(from.isEmpty||busy)return;
+    setState((){to.add(spec);spec=from.removeLast();compareOriginal=false;previewError=null;if(widget.adjustOnly)showPreview=true;});
+    if(widget.adjustOnly&&thumb!=null)live.submit(spec);
+  }''')
+s=replace(s,'showPreview&&preview!=null?Center(child:Image.memory(preview!,fit:BoxFit.contain,gaplessPlayback:true))','widget.adjustOnly&&compareOriginal&&thumb!=null?Center(child:Image.memory(thumb!,fit:BoxFit.contain,gaplessPlayback:true)):showPreview&&preview!=null?Center(child:Image.memory(preview!,fit:BoxFit.contain,gaplessPlayback:true))')
+s=replace(s,"slider('إزالة التشويش',spec.denoise,0,1,(v)=>spec=spec.copy(denoise:v))",'''slider('إزالة التشويش',spec.denoise,0,1,(v)=>spec=spec.copy(denoise:v)),
+    Card(child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('الإضاءة والألوان',style:Theme.of(context).textTheme.titleMedium),
+      slider('التعريض',spec.exposure,-2,2,(v)=>spec=spec.copy(exposure:v)),
+      slider('المناطق المضيئة',spec.highlights,-1,1,(v)=>spec=spec.copy(highlights:v)),
+      slider('المناطق الداكنة',spec.shadows,-1,1,(v)=>spec=spec.copy(shadows:v)),
+      slider('غاما',spec.gamma,.5,2,(v)=>spec=spec.copy(gamma:v)),
+      slider('تشبع الألوان',spec.saturation,0,2,(v)=>spec=spec.copy(saturation:v)),
+      slider('حرارة الألوان',spec.warmth,-1,1,(v)=>spec=spec.copy(warmth:v))
+    ]))),
+    Card(child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('تصحيح انحناء الصفحة',style:Theme.of(context).textTheme.titleMedium),
+      const Text('ضبط يدوي لتقويم انحناء سطور الكتاب، بعد ضبط إطار القص.'),
+      slider('الانحناء',spec.curvature,-1,1,(v)=>spec=spec.copy(curvature:v))
+    ])))''')
+s=replace(s,"if(widget.adjustOnly)Chip(avatar:Icon(previewWorking?",'''if(widget.adjustOnly)...[
+    IconButton(tooltip:'تراجع',onPressed:busy||undoStack.isEmpty?null:()=>travelHistory(true),icon:const Icon(Icons.undo)),
+    IconButton(tooltip:'إعادة',onPressed:busy||redoStack.isEmpty?null:()=>travelHistory(false),icon:const Icon(Icons.redo)),
+    FilterChip(label:Text(compareOriginal?'الأصل':'قبل / بعد'),selected:compareOriginal,onSelected:busy?null:(v)=>setState(()=>compareOriginal=v)),
+    ],if(widget.adjustOnly)Chip(avatar:Icon(previewWorking?''')
+write('lib/editor.dart',s)
+write('test/studio_advanced_test.dart','''import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as im;
+import 'package:taba/model.dart';
+import 'package:taba/engine.dart';
+
+void main(){
+  test('Advanced controls default to identity and persist without breaking old projects',(){
+    final old=const EditSpec().toJson()..remove('curvature')..remove('exposure')..remove('saturation')..remove('warmth')..remove('highlights')..remove('shadows')..remove('gamma');
+    expect(EditSpec.fromJson(old).advancedIdentity,isTrue);
+    final edit=const EditSpec(exposure:1,saturation:.4,warmth:.2,highlights:.3,shadows:.2,gamma:1.3,curvature:.5);
+    final restored=EditSpec.fromJson(edit.toJson());
+    expect(restored.toJson(),edit.toJson());
+    expect(isIdentityEdit(restored),isFalse);
+  });
+  test('Tone controls affect real output pixels',(){
+    final src=im.Image(width:16,height:16,numChannels:3);
+    im.fill(src,color:im.ColorRgb8(64,64,64));
+    final out=applyAdvancedImage(src,const EditSpec(exposure:1));
+    expect(out.getPixel(5,5).r,greaterThan(100));
+    expect(out.width,16);expect(out.height,16);
+  });
+  test('Manual curvature warps interior without moving edges',(){
+    final src=im.Image(width:21,height:21,numChannels:3);
+    for(var y=0;y<21;y++){for(var x=0;x<21;x++){src.setPixelRgb(x,y,y*10,y*10,y*10);}}
+    final out=applyAdvancedImage(src,const EditSpec(curvature:1));
+    expect(out.getPixel(10,10).r,greaterThan(src.getPixel(10,10).r));
+    expect(out.getPixel(10,0).r,src.getPixel(10,0).r);
+    expect(out.getPixel(0,10).r,src.getPixel(0,10).r);
+  });
+}
+''')
