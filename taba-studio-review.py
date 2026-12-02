@@ -27,7 +27,7 @@ s=line(s,"  Future<Uint8List> small(",'''  Future<Uint8List> small(String id){
 s=replace(s,"Future<void> camera()async","Future<void> camera({bool crop=true})async")
 s=replace(s,"await addSource(await file.readAsBytes(),crop:true)","await addSource(await file.readAsBytes(),crop:crop)")
 s=replace(s,"  Future<void> recoverCapture()",'''  Future<void> scanOptions() async {
-    var limit=qualityLimit,edges=autoEdges,crop=true;
+    var limit=qualityLimit;var edges=autoEdges;var crop=true;
     final start=await showModalBottomSheet<bool>(context:context,showDragHandle:true,isScrollControlled:true,builder:(c)=>StatefulBuilder(builder:(ctx,update)=>SafeArea(child:SingleChildScrollView(padding:const EdgeInsets.fromLTRB(20,0,20,20),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       const Text('خيارات المسح السريع',style:TextStyle(fontSize:21,fontWeight:FontWeight.bold)),
       const SizedBox(height:12),const Text('جودة الالتقاط'),
@@ -43,7 +43,7 @@ s=replace(s,"  Future<void> recoverCapture()",'''  Future<void> scanOptions() as
   }
   Future<void> recoverCapture()''')
 s=replace(s,"work(()async{setState(()=>tab=1);await camera();}),height:176","work(scanOptions),height:176")
-s=replace(s,"const SectionTitle('ابدأ العمل'),Row","const SectionTitle('ابدأ العمل'),Row")
+s=replace(s,"void go(int i){if(!busy)setState(()=>tab=i);}","void go(int i){if(!busy)setState((){if(tab!=i&&i==3)archiveQuery='';tab=i;});}")
 s=replace(s,"const SizedBox(height:10),SizedBox(height:120","const SectionTitle('أدوات التحرير'),SizedBox(height:120")
 s=replace(s,"const SizedBox(height:10),Row(children:[Expanded(child:bento('القوالب'","const SectionTitle('القوالب والطباعة'),Row(children:[Expanded(child:bento('القوالب'")
 s=replace(s,"Widget homePreview(){final paper=p.paper;return SizedBox(width:94","Widget homePreview({Project? project,double width=94}){final current=project??p;final paper=current.paper;return SizedBox(width:width")
@@ -109,6 +109,7 @@ s=replace(s,"final data=await compute(processImage,ProcessRequest(finish?(normal
 s=replace(s,"child:Container(color:const Color(0xff242b33),padding:const EdgeInsets.all(14),child:img==null?const Center(child:CircularProgressIndicator())","child:Container(margin:const EdgeInsets.all(12),decoration:BoxDecoration(color:workSurface(context),borderRadius:BorderRadius.circular(20)),padding:const EdgeInsets.all(14),child:img==null?(error==null?const Center(child:CircularProgressIndicator()):Center(child:OutlinedButton.icon(onPressed:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_back),label:const Text('العودة واختيار صورة أخرى'))))")
 s=replace(s,"onPanStart:busy?null:(d)=>start(d,s),onPanUpdate:busy?null:(d)=>update(d,s)","onPanStart:busy||widget.adjustOnly?null:(d)=>start(d,s),onPanUpdate:busy||widget.adjustOnly?null:(d)=>update(d,s)")
 s=replace(s,"label:Text(widget.adjustOnly?'تحديث المعاينة':showPreview?'تحرير':'معاينة'))]","label:Text(widget.adjustOnly?'تحديث المعاينة':showPreview?'تحرير':'معاينة')),if(widget.adjustOnly)OutlinedButton.icon(onPressed:busy||preview==null?null:()=>setState(()=>showPreview=!showPreview),icon:const Icon(Icons.compare),label:Text(showPreview?'عرض الأصل':'عرض النتيجة'))]")
+s=replace(s,"showPreview&&preview!=null?Center(child:Image.memory(preview!,fit:BoxFit.contain)):LayoutBuilder","showPreview&&preview!=null?Center(child:Image.memory(preview!,fit:BoxFit.contain)):widget.adjustOnly?Center(child:RawImage(image:img,fit:BoxFit.contain)):LayoutBuilder")
 s=s.replace("Colors.greenAccent.withOpacity(.25)","Colors.greenAccent.withValues(alpha:.25)")
 write('lib/editor.dart',s)
 s=(root/'lib/design.dart').read_text()
@@ -135,7 +136,7 @@ s=replace(s,"void main(){",'''void main(){
     await tester.tap(find.text('دقة عالية'));await tester.pumpAndSettle();
     expect(tester.widget<ChoiceChip>(find.ancestor(of:find.text('دقة عالية'),matching:find.byType(ChoiceChip))).selected,isTrue);
     expect(tester.takeException(),isNull);
-    await tester.pageBack();await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(12,70));await tester.pumpAndSettle();expect(find.text('خيارات المسح السريع'),findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('Archive search filters actual projects',(tester)async{
