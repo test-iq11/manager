@@ -72,7 +72,7 @@ replace(p,"            child: Padding(\n              padding: const EdgeInsets.
 # Preserve original add, restore and math element callbacks.
 replace(p,"              ActionChip(\n                label: Text('+ $t'),","              NativeElement(id:NativeElement.roleId('khattati','editorAdd',t),title:t,child:ActionChip(\n                label: Text('+ $t'),")
 replace(p,"              ),\n            ActionChip(\n              label: const Text('استعادة الأصل'),","              )),\n            NativeElement(id:'native/khattati/editor/restore',title:'استعادة الأصل',child:ActionChip(\n              label: const Text('استعادة الأصل'),")
-replace(p,"                    setState(() => fs = widget.defaults.map(copyMap).toList());\n              },\n            ),","                    setState(() => fs = widget.defaults.map(copyMap).toList());\n              },\n            )),")
+replace(p,"                  setState(() => fs = widget.defaults.map(copyMap).toList());\n              },\n            ),","                  setState(() => fs = widget.defaults.map(copyMap).toList());\n              },\n            )),")
 # سجلي: original data selectors and preference switches.
 p='preview_modules/sajli/lib/main.dart';imports(p)
 replace(p,"    return DropdownButtonFormField<T>(\n      key: ValueKey('$title/$value/${items.map((e) => e.key).join('/')}'),","    return NativeElement(id:NativeElement.roleId('records','select',title),title:title,longPress:false,child:DropdownButtonFormField<T>(\n      key: ValueKey('$title/$value/${items.map((e) => e.key).join('/')}'),")
