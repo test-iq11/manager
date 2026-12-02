@@ -15,7 +15,7 @@ def write(f,s):
     (root/f).write_text(s)
     print('Updated',f,hashlib.sha256(s.encode()).hexdigest())
 s=(root/'lib/main.dart').read_text()
-s=replace(s,"WidgetsFlutterBinding.ensureInitialized();runApp", "WidgetsFlutterBinding.ensureInitialized();PaintingBinding.instance.imageCache.maximumSizeBytes=48*1024*1024;runApp")
+s=replace(s,"WidgetsFlutterBinding.ensureInitialized();runApp", "WidgetsFlutterBinding.ensureInitialized();WidgetsBinding.instance.imageCache.maximumSizeBytes=48*1024*1024;runApp")
 s=replace(s,"final dropped=<Uint8List>[];","final dropped=<Uint8List>[];\n  String archiveQuery='';\n  Future<void> thumbnailTail=Future<void>.value();")
 s=line(s,"  Future<Uint8List> small(",'''  Future<Uint8List> small(String id){
     final existing=thumbs[id];if(existing!=null)return existing;
@@ -96,6 +96,48 @@ s=replace(s,"children:[const SectionTitle('سرعة المعالجة'),DropdownB
 # Correct preview settings without removing original functions.
 s=s.replace("color.withOpacity(.13)","color.withValues(alpha:.13)")
 s=re.sub(r'(DropdownButtonFormField<[^>]+>\()value:',r'\1initialValue:',s)
+s=replace(s,"  Future<void> addSource(Uint8List input",'''  Future<String> storePiece(Uint8List source,Uint8List result,EditSpec spec,{String? existingSource})async{
+    final staged=<String>[];
+    try{
+      final sourceId=existingSource??await v.putImage(source);
+      if(existingSource==null)staged.add(sourceId);
+      final same=identical(source,result);
+      final resultId=same?sourceId:await v.putImage(result);
+      if(!same)staged.add(resultId);
+      final a=newPiece(sourceId,resultId,spec);
+      await commit(p.copy(pieces:[...p.pieces,a]));
+      if(mounted)setState((){selected=a.id;page=p.layout.firstWhere((x)=>x.piece.id==a.id).page;});
+      return sourceId;
+    }catch(_){
+      for(final id in staged){try{await v.removeImage(id);}catch(_){}}
+      rethrow;
+    }
+  }
+  Future<void> addSource(Uint8List input''')
+s=replace(s,"final id=await v.putImage(bytes);final a=newPiece(id,id,const EditSpec());await commit(p.copy(pieces:[...p.pieces,a]));setState((){selected=a.id;page=p.layout.firstWhere((x)=>x.piece.id==a.id).page;});return;","await storePiece(bytes,bytes,const EditSpec());return;")
+s=replace(s,"final sourceId=src??await v.putImage(bytes);src=sourceId;final result=await v.putImage(r.bytes);final a=newPiece(sourceId,result,r.spec);await commit(p.copy(pieces:[...p.pieces,a]));setState((){selected=a.id;page=p.layout.firstWhere((x)=>x.piece.id==a.id).page;});","src=await storePiece(bytes,r.bytes,r.spec,existingSource:src);")
+s=replace(s,"final id=await v.putImage(out);await replace(a.copy(result:id,edit:spec));","final id=await v.putImage(out);try{await replace(a.copy(result:id,edit:spec));}catch(_){try{await v.removeImage(id);}catch(_){}rethrow;}")
+s=replace(s,"if(choice==null)return;setState(()=>tab=1);","if(choice==null||!mounted)return;setState(()=>tab=1);")
+s=replace(s,"if(id!=null){setState(()=>selected=id);await edit(item!,adjust:adjust);}","if(id!=null&&mounted){setState(()=>selected=id);await edit(item!,adjust:adjust);}")
+s=replace(s,"if(id==null)return;setState((){selected=id;page=p.layout.firstWhere((a)=>a.piece.id==id).page;});","if(id==null||!mounted)return;setState((){selected=id;page=p.layout.firstWhere((a)=>a.piece.id==id).page;});")
+s=replace(s,"  Widget printCenter()=>",'''  Future<void> calibrateMeasured()async{
+    if(p.paper.fullPage){toast('في وضع الورقة الكاملة اطبع بالحجم الفعلي 100% دون معايرة المستمسكات.');return;}
+    final x=TextEditingController(text:'100'),y=TextEditingController(text:'100');
+    final measured=await showDialog<List<double>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
+      final sx=calibrationScale(parseNum(x.text)),sy=calibrationScale(parseNum(y.text));
+      return AlertDialog(title:const Text('تصحيح قياس الطابعة'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('اطبع ورقة المعايرة بالحجم الفعلي، ثم قس مربع 100 ملم وأدخل القياسين.'),
+        const SizedBox(height:12),TextField(controller:x,onChanged:(_)=>update((){}),keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'العرض المطبوع (ملم)')),
+        const SizedBox(height:10),TextField(controller:y,onChanged:(_)=>update((){}),keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'الارتفاع المطبوع (ملم)')),
+        const SizedBox(height:10),Text(sx==null||sy==null?'أدخل قياسين يحققان نسبة معايرة بين 80% و120%.':'المعايرة: '+(sx*100).toStringAsFixed(2)+'% × '+(sy*100).toStringAsFixed(2)+'%')
+      ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:sx==null||sy==null?null:()=>Navigator.pop(ctx,[sx,sy]),child:const Text('تطبيق المعايرة'))]);
+    }));
+    x.dispose();y.dispose();if(measured==null||!mounted)return;
+    await changePaper(p.paper.copy(scaleX:measured[0],scaleY:measured[1]));toast('تم تطبيق المعايرة');
+  }
+  Widget printCenter()=>''')
+s=replace(s,"label:const Text('ورقة المعايرة')),const Text('اختر الحجم الحقيقي","label:const Text('ورقة المعايرة')),OutlinedButton.icon(onPressed:work(calibrateMeasured),icon:const Icon(Icons.rule),label:const Text('تصحيح قياس الطابعة')),const Text('اختر الحجم الحقيقي")
+s=replace(s,"double? parseNum(String input)","double? calibrationScale(double? measured){if(measured==null||!measured.isFinite||measured<=0)return null;final factor=100/measured;return factor>=.8&&factor<=1.2?factor:null;}\ndouble? parseNum(String input)")
 write('lib/main.dart',s)
 s=(root/'lib/engine.dart').read_text()
 s=replace(s,"Uint8List processImage(ProcessRequest request){\n  final e=request.edit,q=e.quad;\n  if(q.length==8 && List.generate(8,(i)=>q[i]==fullQuad[i]).every((v)=>v) && e.angle%360==0 && e.brightness==1 && e.contrast==1 && e.sharpness==0 && e.denoise==0 && !e.gray && !e.mono && !e.shadow){",'''bool isIdentityEdit(EditSpec e)=>e.quad.length==8 && List.generate(8,(i)=>e.quad[i]==fullQuad[i]).every((v)=>v) && e.angle%360==0 && e.brightness==1 && e.contrast==1 && e.sharpness==0 && e.denoise==0 && !e.gray && !e.mono && !e.shadow;
@@ -128,6 +170,13 @@ s=replace(s,"void main(){",'''void main(){
 write('test/engine_test.dart',s)
 s=(root/'test/studio_flow_test.dart').read_text()
 s=replace(s,"void main(){",'''void main(){
+  test('Measured calibration is bounded and correctly inverted',(){
+    expect(calibrationScale(98),closeTo(100/98,1e-8));
+    expect(calibrationScale(100),1);
+    expect(calibrationScale(0),isNull);
+    expect(calibrationScale(60),isNull);
+    expect(calibrationScale(200),isNull);
+  });
   testWidgets('Quick scan options are real controls and cancel safely',(tester)async{
     await tester.binding.setSurfaceSize(const Size(390,844));addTearDown(()=>tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(app(MemoryVault(),Brightness.dark));await tester.pumpAndSettle();
@@ -158,3 +207,9 @@ s=replace(s,"void main(){",'''void main(){
     await tester.pumpWidget(const SizedBox.shrink());
   });''')
 write('test/studio_flow_test.dart',s)
+
+# Remove obsolete deprecation suppression after migrating the affected calls.
+p=root/'analysis_options.yaml'
+a=p.read_text()
+assert hashlib.sha256(p.read_bytes()).hexdigest()=='60070721e378ad90960845967644eec0aed9a5c5213161f7112b8785f5965d4d'
+write('analysis_options.yaml',replace(a,'    deprecated_member_use: ignore\n',''))
