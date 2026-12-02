@@ -15,8 +15,8 @@ class NativeElementController extends ChangeNotifier {
   void observe(NativeElement element){if(_observed.length<2000||_observed.containsKey(element.id))_observed[element.id]=NativeElement(id:element.id,title:element.title,child:const SizedBox.shrink(),redirectable:element.canRedirect,longPress:false);}
   bool get canUndo=>editable&&_undo.isNotEmpty;
   bool get canRedo=>editable&&_redo.isNotEmpty;
-  void _commit(Map<String,dynamic> next){onChanged!(next);_styles=next;notifyListeners();}
-  void history(bool forward){if(!editable)return;final from=forward?_redo:_undo,to=forward?_undo:_redo;if(from.isEmpty)return;final next=from.last,previous=snapshot;onChanged!(next);from.removeLast();to.add(previous);_styles=_copy(next);notifyListeners();}
+  void _commit(Map<String,dynamic> next){onChanged!(_copy(next));_styles=_copy(next);}
+  void history(bool forward){if(!editable)return;final from=forward?_redo:_undo,to=forward?_undo:_redo;if(from.isEmpty)return;final next=from.last,previous=snapshot;onChanged!(_copy(next));from.removeLast();to.add(previous);_styles=_copy(next);notifyListeners();}
   Map<String,dynamic> _styles;
   bool _editing=false;
   bool get editable=>onChanged!=null;
@@ -81,7 +81,7 @@ class NativeElement extends StatelessWidget {
         ])]);
       Widget number(String key,String label,double min,double max,double value)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Row(children:[Expanded(child:Text(label)),TextButton(onPressed:()=>update(()=>draft.remove(key)),child:const Text('افتراضي'))]),
-        Slider(value:(draft[key] as num?)?.toDouble()??value,min:min,max:max,divisions:(max-min).toInt(),label:'${draft[key]??value}',onChanged:(v)=>update(()=>draft[key]=v.round())),
+        Slider(value:((draft[key] as num?)?.toDouble()??value).clamp(min,max).toDouble(),min:min,max:max,divisions:(max-min).toInt(),label:'${draft[key]??value}',onChanged:(v)=>update(()=>draft[key]=v.round())),
       ]);
       return AlertDialog(title:Text(title),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(id,style:Theme.of(context).textTheme.bodySmall),
@@ -106,7 +106,8 @@ class NativeElement extends StatelessWidget {
     final base=Theme.of(context);
     final font=(style['font'] as num?)?.toDouble();
     final radius=(style['radius'] as num?)?.toDouble()??18;
-    if(style.isEmpty&&!c.editing)return c.editable&&longPress?GestureDetector(behavior:HitTestBehavior.deferToChild,onLongPress:()=>edit(context,c),child:child):child;
+    // Keep the original form subtree mounted throughout edits and history.
+    if(style.isEmpty&&!c.editable)return child;
     final destination=style['destination'];
     final redirect=canRedirect&&actionEnabled&&destination is String&&c.routes.containsKey(destination)&&c.onNavigate!=null;
     final padding=(style['padding'] as num?)?.toDouble()??0;
@@ -137,8 +138,8 @@ class NativeElement extends StatelessWidget {
     final media=MediaQuery.of(context);
     final decorated=Theme(data:theme,child:MediaQuery(data:font==null?media:media.copyWith(textScaler:TextScaler.linear(media.textScaler.scale(14)/14*font/14)),child:child));
     return Stack(fit:StackFit.passthrough,children:[
-      GestureDetector(behavior:HitTestBehavior.deferToChild,onLongPress:c.editable&&longPress&&!c.editing?()=>edit(context,c):null,child:Padding(padding:EdgeInsets.all(padding),child:decorated)),
-      if(border!=null||c.editing||style.containsKey('radius'))
+      GestureDetector(behavior:HitTestBehavior.deferToChild,onLongPress:c.editable&&longPress&&!c.editing?()=>edit(context,c):null,child:Padding(padding:EdgeInsets.all(padding),child:ExcludeFocus(excluding:c.editing||redirect,child:ExcludeSemantics(excluding:c.editing||redirect,child:IgnorePointer(ignoring:c.editing||redirect,child:decorated))))),
+      if(border!=null||c.editing||style.containsKey('radius')||style.containsKey('borderWidth'))
         Positioned.fill(child:IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(borderRadius:BorderRadius.circular(radius),border:Border.all(color:border??(c.editing?base.colorScheme.primary:base.colorScheme.outlineVariant),width:c.editing?2:line))))),
       if(c.editing)Positioned.fill(child:Semantics(button:true,label:'تحرير $title',child:GestureDetector(key:ValueKey('native-edit-$id'),behavior:HitTestBehavior.opaque,onTap:()=>edit(context,c),onLongPress:()=>edit(context,c))))
       else if(redirect)Positioned.fill(child:Semantics(button:true,label:'$title — ${c.routes[destination]}',child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:()=>c.onNavigate!(destination as String),onLongPress:c.editable?()=>edit(context,c):null))),

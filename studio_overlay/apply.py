@@ -74,3 +74,5 @@ runpy.run_path(str(overlay / 'native_elements.py'), run_name='__main__')
 runpy.run_path(str(overlay / 'native_detail_elements.py'), run_name='__main__')
 
 runpy.run_path(str(overlay / 'phase_one_source.py'), run_name='__main__')
+
+runpy.run_path(str(overlay / 'individual_audit.py'), run_name='__main__')
