@@ -241,3 +241,86 @@ assert test_src.count('void main(){')==1
 test_src=test_src.replace('void main(){','void main(){\n'+"\n  test('nested groups support AND OR NOT, field comparison and alternative',(){\n    final p=sample()..[RowWorkflow.key]=[\n      action('set',{'target':'result','value':'100','conditions':[\n        {'mode':'any','conditions':[{'field':'score','op':'gt','source':'weight'},{'field':'weight','op':'eq','value':'0'}]},\n        {'mode':'all','negate':true,'conditions':[{'field':'score','op':'lt','value':'0'}]},\n      ],'otherwise':action('set',{'target':'result','value':'1'})}),\n    ];\n    final yes=<String,dynamic>{'score':80,'weight':20,'result':0};\n    final no=<String,dynamic>{'score':-1,'weight':0,'result':0};\n    expect(RowWorkflow.run(p,yes).values['result'],100);\n    expect(RowWorkflow.run(p,no).values['result'],1);\n    expect(yes['result'],0);\n    final decoded=AdvancedForms.decode(AdvancedForms.encode({'schema':1,'pages':[p]}));\n    expect((decoded['pages'] as List).single[RowWorkflow.key],p[RowWorkflow.key]);\n  });\n  test('invalid nested groups, excessive depth and conflicting operand rejected',(){\n    final p=sample();\n    void reject(Map c){\n      p[RowWorkflow.key]=[action('notice',{'message':'تنبيه','conditions':[c]})];\n      expect(()=>AdvancedForms.validatePage(p),throwsFormatException);\n    }\n    reject({'mode':'all','conditions':[]});\n    reject({'mode':'all','negate':'true','conditions':[{'field':'score','op':'eq','value':'0'}]});\n    reject({'field':'score','op':'gt','source':'weight','value':'0'});\n    Map node={'field':'score','op':'eq','value':'0'};\n    for(var i=0;i<RowWorkflow.maxConditionDepth+1;i++){node={'mode':'all','conditions':[node]};}\n    reject(node);\n  });\n",1)
 test_path.write_text(test_src,encoding='utf-8')
 print('Studio: field operands, event-specific saves and filtered reporting integrated.')
+
+
+# Render the actual PDF from the current draft, with bounded asynchronous work.
+# This is independent of the manual preview/export and never writes user data.
+p=root/'lib/print_template_page.dart'
+s=p.read_text(encoding='utf-8')
+def print_rep(a,b):
+    global s
+    if s.count(a)!=1:raise AssertionError('Print live preview anchor: '+a[:100])
+    s=s.replace(a,b,1)
+print_rep("import 'workspace_intro.dart';","import 'workspace_intro.dart';\nimport 'dart:async';\nimport 'dart:typed_data';")
+# All property changes, including text edits, refresh the same real exporter.
+s=s.replace('setState(', '_edit(')
+print_rep("  String error='';int revision=0;","""  String error='';int revision=0;
+  bool live=false, rendering=false, queued=false;
+  int generation=0, shownGeneration=0;
+  Timer? debounce;
+  Uint8List? liveBytes;
+  String liveError='';
+  void _edit(VoidCallback action){
+    if(!mounted)return;
+    setState(action);
+    if(live)_schedule();
+  }
+  void _schedule(){
+    generation++;
+    debounce?.cancel();
+    if(!live)return;
+    debounce=Timer(const Duration(milliseconds:450),(){
+      if(!mounted||!live)return;
+      if(rendering){queued=true;return;}
+      unawaited(_renderLive());
+    });
+  }
+  Future<void> _renderLive()async{
+    if(!mounted||!live||rendering)return;
+    final stamp=generation;
+    queued=false;
+    setState((){rendering=true;liveError='';});
+    try{
+      final snapshot=AdvancedForms.copy({...p,'printTemplate':t});
+      final bytes=await AdvancedFormsExport.pdf(snapshot);
+      if(mounted&&live&&stamp==generation){
+        setState((){liveBytes=bytes;shownGeneration=stamp;});
+      }
+    }catch(e){
+      if(mounted&&live&&stamp==generation)setState((){liveError='$e';liveBytes=null;});
+    }finally{
+      if(mounted){
+        setState(()=>rendering=false);
+        if(live&&queued){queued=false;unawaited(_renderLive());}
+      }
+    }
+  }
+  void _toggleLive(bool enabled){
+    debounce?.cancel();
+    generation++;
+    setState((){live=enabled;liveBytes=null;liveError='';queued=false;});
+    if(enabled)_schedule();
+  }
+  @override void dispose(){debounce?.cancel();super.dispose();}
+  Widget livePanel(){
+    final bytes=liveBytes;
+    return Card(child:Padding(padding:const EdgeInsets.all(8),child:Column(
+      crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      SwitchListTile(title:const Text('معاينة PDF مباشرة'),subtitle:const Text('تعرض الملف الحقيقي بعد توقف التعديل لحظة؛ لا تحفظ السجلات.'),value:live,onChanged:_toggleLive),
+      if(live)...[
+        if(rendering||shownGeneration!=generation&&liveError.isEmpty)const LinearProgressIndicator(),
+        if(liveError.isNotEmpty)Text(liveError,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+        if(bytes!=null)SizedBox(height:380,child:PdfPreview(key:ValueKey(shownGeneration),build:(_)=>bytes,canChangePageFormat:false,canChangeOrientation:false,canDebug:false,allowPrinting:false,allowSharing:false)),
+        if(bytes!=null&&shownGeneration!=generation)const Text('المعاينة السابقة؛ يجري تحديثها'),
+        OutlinedButton.icon(onPressed:preview,icon:const Icon(Icons.open_in_full),label:const Text('فتح معاينة كاملة')),
+      ],
+    ])));
+  }""")
+for key in ['heading','subtitle','footer']:
+    target='p' if key=='heading' else 't'
+    print_rep(f"onChanged:(v)=>{target}['{key}']=v",f"onChanged:(v)=>_edit(()=>{target}['{key}']=v)")
+print_rep("steps:const ['الورقة', 'الجدول', 'الصور', 'المعاينة']),","steps:const ['الورقة', 'الجدول', 'الصور', 'المعاينة']),livePanel(),")
+# A manual preview error must not start another generation.
+print_rep("catch(e){if(mounted)_edit(()=>error='$e');}","catch(e){if(mounted)setState(()=>error='$e');}")
+p.write_text(s,encoding='utf-8')
+print('Studio: debounced real PDF draft preview integrated.')
