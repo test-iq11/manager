@@ -115,35 +115,7 @@ jobs:
           sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
           ready() {
             [[ -s "$ndk_dir/source.properties" && -x "$ndk_dir/ndk-build" ]] &&
-              grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*28\.2\.13676358[[:space:]]*        working-directory: ${{ steps.project.outputs.directory }}
-        env:
-          KEY_B64: ${{ secrets.ADMIN_KEYSTORE_BASE64 }}
-          MADRASATI_ADMIN_STORE_PASSWORD: ${{ secrets.ADMIN_STORE_PASSWORD }}
-          MADRASATI_ADMIN_KEY_ALIAS: ${{ secrets.ADMIN_KEY_ALIAS }}
-          MADRASATI_ADMIN_KEY_PASSWORD: ${{ secrets.ADMIN_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$KEY_B64" ]]; then
-            export MADRASATI_ADMIN_KEYSTORE="$RUNNER_TEMP/admin.jks"
-            printf '%s' "$KEY_B64" | base64 -d > "$MADRASATI_ADMIN_KEYSTORE"
-            trap 'rm -f "$MADRASATI_ADMIN_KEYSTORE"' EXIT
-            flutter build apk --release
-            mkdir -p dist
-            cp build/app/outputs/flutter-apk/app-release.apk dist/Madrasati-Admin.apk
-          else
-            echo '::warning::No admin keystore configured. Building TEST APK only; do not distribute.'
-            flutter build apk --release
-            mkdir -p dist
-            cp build/app/outputs/flutter-apk/app-release.apk dist/Madrasati-Admin-TEST.apk
-          fi
-          sha256sum dist/*.apk > dist/SHA256SUMS.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: madrasati-admin-apk
-          path: ${{ steps.project.outputs.directory }}/dist/
-          if-no-files-found: error
-          retention-days: 14
- "$ndk_dir/source.properties"
+              grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*28\.2\.13676358[[:space:]]*$' "$ndk_dir/source.properties"
           }
           if ready; then
             echo "Required NDK already installed."

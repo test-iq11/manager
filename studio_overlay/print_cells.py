@@ -103,12 +103,12 @@ replace(p, " test('old profiles do not embed images silently'", """ test('cell p
  AdvancedForms.validatePage(p);
  final word=ZipDecoder().decodeBytes(AdvancedFormsExport.word(p));
  final doc=XmlDocument.parse(utf8.decode(word.files.firstWhere((f)=>f.name=='word/document.xml').content as List<int>));
- final table=doc.findAllElements('w:tbl').single;
- expect(table.findAllElements('w:drawing').length,1);
+ final table=doc.descendants.whereType<XmlElement>().singleWhere((e)=>e.name.local=='tbl');
+ expect(table.descendants.whereType<XmlElement>().where((e)=>e.name.local=='drawing').length,1);
  final excel=ZipDecoder().decodeBytes(AdvancedFormsExport.excel(p));
  final draw=XmlDocument.parse(utf8.decode(excel.files.firstWhere((f)=>f.name=='xl/drawings/drawing1.xml').content as List<int>));
- expect(draw.findAllElements('xdr:col').single.innerText,'0');
- expect(draw.findAllElements('xdr:row').single.innerText,'2');
+ expect(draw.descendants.whereType<XmlElement>().singleWhere((e)=>e.name.local=='col').innerText,'0');
+ expect(draw.descendants.whereType<XmlElement>().singleWhere((e)=>e.name.local=='row').innerText,'2');
  final pdf=await AdvancedFormsExport.pdf(p);
  expect(ascii.decode(pdf.take(4).toList()),'%PDF');
  (p['printTemplate'] as Map)['imagePlacement']='unknown';
