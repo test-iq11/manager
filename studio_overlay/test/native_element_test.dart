@@ -4,6 +4,29 @@ import 'package:madrasati_cards/native_element.dart';
 import '../lib/appearance_design.dart';
 
 void main(){
+  test('native control history and route validation preserve local appearance',(){
+    final route='records/0';
+    final c=NativeElementController({},onChanged:(_){},routes:{route:'ملفات التلاميذ'});
+    const id='native/questions/site/test';
+    c.setStyle(id,{'destination':route,'padding':4,'borderWidth':2});
+    expect(AppearanceDesign.readElements(c.snapshot)[id]['destination'],route);
+    expect(AppearanceDesign.publicDocument({'elementAppearance':c.snapshot}).containsKey('elementAppearance'),false);
+    expect(()=>c.setStyle(id,{'destination':'unknown/route'}),throwsFormatException);
+    c.setStyle(id,{'radius':12});
+    c.history(false);expect(c.style(id)['destination'],route);
+    c.history(true);expect(c.style(id)['radius'],12);
+    c.dispose();
+  });
+  testWidgets('configured navigation replaces only the enabled original button action',(tester)async{
+    int original=0;String? navigated;
+    const id='native/questions/site/redirect';
+    final c=NativeElementController({id:{'destination':'records/0'}},onChanged:(_){},routes:{'records/0':'سجلي'},onNavigate:(s)=>navigated=s);
+    await tester.pumpWidget(MaterialApp(home:NativeElementScope(controller:c,child:Scaffold(body:Center(child:NativeElement(id:id,title:'فتح',child:FilledButton(onPressed:()=>original++,child:const Text('فتح'))))))));
+    await tester.tap(find.text('فتح'));expect(navigated,'records/0');expect(original,0);
+    c.setStyle(id,{});await tester.pumpAndSettle();
+    await tester.tap(find.text('فتح'));expect(original,1);
+    await tester.pumpWidget(const SizedBox.shrink());c.dispose();
+  });
   test('role identifiers are stable and distinguish different control types',(){
     final id=NativeElement.roleId('questions','field','عنوان الامتحان');
     expect(id,NativeElement.roleId('questions','field','عنوان الامتحان'));
