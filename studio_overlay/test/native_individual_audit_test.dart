@@ -112,17 +112,36 @@ void main(){
         if(scope=='library'){
           library=await t.runAsync(()async=>Map<String,dynamic>.from(jsonDecode(await rootBundle.loadString('packages/iraqi_school_library_dual/assets/library_seed.json')) as Map));
         }
-        await t.pumpWidget(ManagerMaterialApp(dark:dark,home:NativeSectionPreview(
-          scope:scope,settings:const {},sections:const {},dark:dark,planDraft:plans,libraryDraft:library,
-          onElementAppearanceChanged:(_){},
-        )));
-        for(var i=0;i<80;i++){
-          await t.pump(const Duration(milliseconds:100));
-          if(find.byType(NativeElement).evaluate().isNotEmpty)break;
-          await t.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:20)));
-        }
+        // Real asset and image codec futures must run outside the fake clock.
+        // Mount and await the actual screen in one real-async scope; do not
+        // substitute a placeholder widget or relax the assertions below.
+        await t.runAsync(() async {
+          if(scope=='records'){
+            rootBundle.evict('packages/sajli/assets/demo.json');
+            await rootBundle.loadString('packages/sajli/assets/demo.json');
+          }
+          if(scope=='lists'){
+            rootBundle.evict('assets/qawaemi/templates.json');
+            await rootBundle.loadString('assets/qawaemi/templates.json');
+            await rootBundle.load('assets/qawaemi/logo.png');
+          }
+          await t.pumpWidget(ManagerMaterialApp(dark:dark,home:NativeSectionPreview(
+            scope:scope,settings:const {},sections:const {},dark:dark,planDraft:plans,libraryDraft:library,
+            onElementAppearanceChanged:(_){},
+          )));
+          final deadline=DateTime.now().add(const Duration(seconds:15));
+          while(DateTime.now().isBefore(deadline)){
+            await Future<void>.delayed(const Duration(milliseconds:50));
+            await t.pump();
+            if(find.byType(NativeElement).evaluate().isNotEmpty||
+                find.byType(ErrorWidget).evaluate().isNotEmpty||
+                find.textContaining('تعذر فتح المعاينة:').evaluate().isNotEmpty||
+                find.textContaining('تعذر فتح التطبيق:').evaluate().isNotEmpty)break;
+          }
+        });
         await t.pump(const Duration(milliseconds:500));
         expect(find.textContaining('تعذر فتح المعاينة:'),findsNothing,reason:scope);
+        expect(find.textContaining('تعذر فتح التطبيق:'),findsNothing,reason:scope);
         expect(find.byType(ErrorWidget),findsNothing,reason:scope);
         expect(t.takeException(),isNull,reason:scope);
         final mounted=t.widgetList<NativeElement>(find.byType(NativeElement)).map((e)=>e.id).toSet();

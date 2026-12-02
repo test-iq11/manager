@@ -42,6 +42,17 @@ out={'sourceSitesVerified':len(ids),'files':sum(len(v) for v in audit.values()),
 for scope,rows in audit.items():
     print('AUDIT_SOURCE',scope,'files=',len(rows),'widget_classes=',sum(len(r['widgetClasses']) for r in rows),'verified_sites=',sum(len(r['registeredSourceSites']) for r in rows),'explicit_button_styles=',sum(r['explicitButtonStyleFrom'] for r in rows),'custom_paint=',sum(r['customPaintSites'] for r in rows))
 print('AUDIT_SOURCE_TOTAL',out['files'],out['widgetClasses'],out['sourceSitesVerified'])
+# A bundled preview must not open persistent platform storage merely to
+# construct a screen. Lazily create the real services only when used.
+library=root/'preview_modules/library/lib/user/user_library_app.dart'
+source=library.read_text(encoding='utf-8')
+for before,after in [
+    ('  final _repository = LibraryRepository();','  late final _repository = LibraryRepository();'),
+    ('  final _downloads = DownloadedBooks();','  late final _downloads = DownloadedBooks();'),
+]:
+    assert source.count(before)==1,'Library service anchor changed: '+before
+    source=source.replace(before,after,1)
+library.write_text(source,encoding='utf-8')
 dest=root/'test/native_individual_audit_test.dart'
 assert not dest.exists()
 shutil.copyfile(overlay/'test/native_individual_audit_test.dart',dest)
