@@ -2,6 +2,12 @@ import 'package:flutter/material.dart';
 import 'advanced_forms_model.dart';
 import 'row_workflow.dart';
 
+/// A typed query condition, interpreted using the existing row workflow.
+class BatchCondition {
+  const BatchCondition(this.field, this.comparison, this.value);
+  final String field, comparison, value;
+}
+
 /// Safe local batch edits. The source page is never mutated.
 class BatchRecords {
   static Map<String, Map> fields(Map page) => RowWorkflow.fields(page);
@@ -21,10 +27,26 @@ class BatchRecords {
     ).toList();
   }
 
+  /// Validate every clause even if another clause matches no records.
+  static List<Map<String, dynamic>> query(Map page, List<BatchCondition> conditions,
+      {bool matchAll = true}) {
+    if (conditions.isEmpty || conditions.length > 10) {
+      throw const FormatException('حدد من شرط واحد إلى عشرة شروط');
+    }
+    final sets = conditions.map((c) =>
+      matching(page, c.field, c.comparison, c.value).map((r) => r['id']).toSet()
+    ).toList();
+    return AdvancedForms.maps(page['rows']).where((r) {
+      final id = r['id'];
+      return matchAll ? sets.every((ids) => ids.contains(id))
+          : sets.any((ids) => ids.contains(id));
+    }).toList();
+  }
+
   static Map<String, dynamic> prepare(
     Map page, {required String filter, required String comparison,
     required String matchValue, required String target, required String action,
-    required String value}) {
+    required String value, List<BatchCondition> additional = const [], bool matchAll = true}) {
     final fs = fields(page);
     final f = fs[target];
     if (f == null || !['set', 'add', 'subtract', 'multiply', 'divide'].contains(action)) {
@@ -35,7 +57,8 @@ class BatchRecords {
     }
     final operand = RowWorkflow.literal(f, value);
     if (action == 'divide' && operand == 0) throw const FormatException('القسمة على صفر');
-    final selected = matching(page, filter, comparison, matchValue);
+    final selected = query(page, [BatchCondition(filter, comparison, matchValue), ...additional],
+      matchAll: matchAll);
     if (selected.isEmpty) throw const FormatException('لا توجد سجلات مطابقة');
     final ids = selected.map((r) => r['id']).toSet();
     final next = AdvancedForms.copy(page);
@@ -85,6 +108,22 @@ class _BatchRecordsPageState extends State<BatchRecordsPage> {
   String comparison = 'eq', action = 'set', matchValue = '', value = '', error = '';
   Map<String, dynamic>? prepared;
   int count = 0;
+  bool matchAll = true;
+  final additional = <BatchCondition>[];
+  List<Map<String, dynamic>>? queryRows;
+
+  List<BatchCondition> get conditions => [
+    BatchCondition(filter!, comparison, matchValue), ...additional,
+  ];
+
+  void runQuery() {
+    try {
+      final rows = BatchRecords.query(widget.page, conditions, matchAll: matchAll);
+      setState(() { queryRows = rows; prepared = null; count = rows.length; error = ''; });
+    } catch (e) {
+      setState(() { queryRows = null; prepared = null; count = 0; error = '$e'; });
+    }
+  }
 
   @override
   void initState() {
@@ -93,7 +132,7 @@ class _BatchRecordsPageState extends State<BatchRecordsPage> {
   }
 
   void change(VoidCallback update) {
-    setState(() { update(); prepared = null; error = ''; count = 0; });
+    setState(() { update(); prepared = null; queryRows = null; error = ''; count = 0; });
   }
 
   Widget select(String label, String? selected, Map<String, String> options, ValueChanged<String?> onChanged) =>
@@ -108,12 +147,13 @@ class _BatchRecordsPageState extends State<BatchRecordsPage> {
 
   void preview() {
     try {
-      final matched = BatchRecords.matching(widget.page, filter!, comparison, matchValue);
+      final matched = BatchRecords.query(widget.page, conditions, matchAll: matchAll);
       final next = BatchRecords.prepare(widget.page, filter: filter!, comparison: comparison,
-        matchValue: matchValue, target: target!, action: action, value: value);
-      setState(() { prepared = next; count = matched.length; error = ''; });
+        matchValue: matchValue, target: target!, action: action, value: value,
+        additional: additional, matchAll: matchAll);
+      setState(() { prepared = next; queryRows = null; count = matched.length; error = ''; });
     } catch (e) {
-      setState(() { prepared = null; count = 0; error = '$e'; });
+      setState(() { prepared = null; queryRows = null; count = 0; error = '$e'; });
     }
   }
 
@@ -145,6 +185,41 @@ class _BatchRecordsPageState extends State<BatchRecordsPage> {
             if (!['empty', 'present'].contains(comparison)) TextFormField(
               initialValue: matchValue, decoration: const InputDecoration(labelText: 'قيمة الشرط'),
               onChanged: (v) => change(() => matchValue = v)),
+            if (additional.isNotEmpty) SwitchListTile(
+              title: Text(matchAll ? 'تحقيق جميع الشروط (و)' : 'تحقيق أي شرط (أو)'),
+              value: matchAll, onChanged: (v) => change(() => matchAll = v)),
+            for (var i = 0; i < additional.length; i++)
+              Padding(
+                key: ValueKey('condition-$i'),
+                padding: const EdgeInsets.only(top: 12),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Row(children: [
+                    Expanded(child: Text('شرط إضافي ${i + 2}')),
+                    IconButton(tooltip: 'حذف الشرط', onPressed: () => change(() => additional.removeAt(i)),
+                      icon: const Icon(Icons.remove_circle_outline)),
+                  ]),
+                  select('حقل الشرط الإضافي', additional[i].field, labels, (v) {
+                    if (v != null) change(() => additional[i] = BatchCondition(v, 'eq', additional[i].value));
+                  }),
+                  const SizedBox(height: 8),
+                  select('مقارنة إضافية', additional[i].comparison,
+                    Map<String, String>.of(RowWorkflow.comparisons)..removeWhere((k, _) =>
+                      fields[additional[i].field]?['type'] != 'number' && ['gt', 'ge', 'lt', 'le'].contains(k)),
+                    (v) { if (v != null) change(() => additional[i] = BatchCondition(additional[i].field, v, additional[i].value)); }),
+                  if (!['empty', 'present'].contains(additional[i].comparison))
+                    TextFormField(
+                      key: ValueKey('condition-value-$i-${additional[i].field}-${additional[i].comparison}-${additional.length}'),
+                      initialValue: additional[i].value,
+                      decoration: const InputDecoration(labelText: 'قيمة الشرط الإضافي'),
+                      onChanged: (v) => change(() => additional[i] = BatchCondition(additional[i].field, additional[i].comparison, v))),
+                ]),
+              ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(onPressed: additional.length >= 9 ? null : () =>
+              change(() => additional.add(BatchCondition(fields.keys.first, 'eq', ''))),
+              icon: const Icon(Icons.add), label: const Text('إضافة شرط')),
+            FilledButton.tonalIcon(onPressed: runQuery, icon: const Icon(Icons.search),
+              label: const Text('عرض النتائج دون تعديل')),
           ],
         ))),
         Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(
@@ -159,6 +234,19 @@ class _BatchRecordsPageState extends State<BatchRecordsPage> {
         ))),
         FilledButton.icon(onPressed: preview, icon: const Icon(Icons.play_circle), label: const Text('اختبار الدفعة دون حفظ')),
         if (error.isNotEmpty) Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        if (queryRows != null) ...[
+          Text('نتائج الاستعلام: ${queryRows!.length} سجل'),
+          if (queryRows!.isEmpty) const Text('لا توجد سجلات مطابقة'),
+          for (final row in queryRows!.take(20))
+            Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('سجل ' + row['id'].toString()),
+                for (final entry in labels.entries)
+                  Text(entry.value + ': ' + AdvancedForms.display((row['values'] as Map)[entry.key])),
+              ],
+            ))),
+          if (queryRows!.length > 20) const Text('تُعرض أول عشرين نتيجة فقط؛ العدد الإجمالي يشمل جميع النتائج.'),
+        ],
         if (next != null) ...[
           Text('$count سجل مطابق • ' + changed.length.toString() + ' سجل تغيرت قيمه'),
           for (final row in changed.take(10)) Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(
