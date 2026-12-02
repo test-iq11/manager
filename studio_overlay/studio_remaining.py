@@ -1,18 +1,37 @@
 from pathlib import Path
-import sys,shutil
+import sys,shutil,re
 root=Path(sys.argv[1]).resolve()
 overlay=Path(__file__).resolve().parent
 pending={}
 def rep(name,a,b):
     s=pending.get(name)
     if s is None:s=(root/name).read_text(encoding='utf-8')
-    assert s.count(a)==1, 'Studio feature anchor: '+name+' / '+a[:100]
-    pending[name]=s.replace(a,b,1)
+    if s.count(a)==1:
+        pending[name]=s.replace(a,b,1)
+        return
+    # Handle formatting-only variations in the repository's original archive.
+    pattern=r'\s*'.join(re.escape(c) for c in a if not c.isspace())
+    matches=list(re.finditer(pattern,s))
+    if len(matches)==1:
+        m=matches[0]
+        pending[name]=s[:m.start()]+b+s[m.end():]
+        return
+    if s.count(b)==1:
+        pending[name]=s
+        return
+    print('Relevant lines:',name,[line[:500] for line in s.splitlines() if ('s.keys.any' in line or 'c.keys.any' in line or 'm.keys.any' in line or 'RowWorkflow.run' in line)])
+    raise AssertionError('Studio feature anchor: '+name+' / '+a[:100]+'; exact='+str(s.count(a))+'; normalized='+str(len(matches)))
 
 p='lib/row_workflow.dart'
 rep(p,"'multiply':'ضرب','divide':'قسمة','block':'منع الحفظ','notice':'رسالة',","'multiply':'ضرب','divide':'قسمة','percent':'نسبة مئوية','round':'تقريب','block':'منع الحفظ','notice':'رسالة',")
 rep(p,"static const arithmetic = {'add','subtract','multiply','divide'};","static const arithmetic = {'add','subtract','multiply','divide','percent','round'};\n  static const events = {'save':'كل حفظ','create':'إضافة سجل','update':'تعديل سجل'};")
-rep(p,"'message','mode','conditions'].contains(k)","'message','mode','conditions','event'].contains(k)")
+# Insert the new property into the original step allowlist without assuming
+# any order of its existing properties.
+src=pending[p]
+m=re.search(r"s\.keys\.any\(\(k\)\s*=>\s*!\s*\[([^\]]+)\]",src)
+assert m is not None and "'action'" in m.group(1) and "'conditions'" in m.group(1),'Original step property allowlist not found'
+if "'event'" not in m.group(1):
+    pending[p]=src[:m.end(1)]+",'event'"+src[m.end(1):]
 rep(p,"final a=s['action'],cs=s['conditions'];","final a=s['action'],cs=s['conditions'];\n      if(s['event']!=null&&!events.containsKey(s['event']))fail('حدث غير مدعوم');")
 rep(p,"'field','op','value'].contains(k)","'field','op','value','source'].contains(k)")
 rep(p,"literal(f,m['value']);","if(m['source']!=null){if(fs[m['source']]?['type']!=f['type'])fail('مقارنة الحقول تتطلب النوع نفسه');}else{literal(f,m['value']);}")
