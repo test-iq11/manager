@@ -1,8 +1,8 @@
-name: Taba Studio 1.2.3 final review
+name: Taba Studio 1.2.4 reported fixes
 on:
   workflow_dispatch:
   push:
-    branches: [taba-studio-1.2.3]
+    branches: [taba-studio-1.2.4]
 permissions:
   contents: read
   actions: read
@@ -179,23 +179,23 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Taba-Studio-1.2.3-APK
+          name: Taba-Studio-1.2.4-APK
           path: ${{ steps.locate.outputs.root }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
       - name: Upload resolved dependency lock
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Taba-1.2.3-Dependency-Lock
+          name: Taba-1.2.4-Dependency-Lock
           path: ${{ steps.locate.outputs.root }}/pubspec.lock
           if-no-files-found: ignore
       - name: Package exact verified Flutter source
         working-directory: ${{ steps.locate.outputs.root }}
         run: |
-          zip -qr ../Taba-Studio-1.2.3-source.zip lib test tool android pubspec.yaml pubspec.lock analysis_options.yaml -x 'android/.gradle/*' 'android/app/build/*' 'android/local.properties'
+          zip -qr ../Taba-Studio-1.2.4-source.zip lib test tool android pubspec.yaml pubspec.lock analysis_options.yaml -x 'android/.gradle/*' 'android/app/build/*' 'android/local.properties'
       - name: Upload verified Flutter source
         uses: actions/upload-artifact@v4
         with:
-          name: Taba-Studio-1.2.3-source
-          path: Taba-Studio-1.2.3-source.zip
+          name: Taba-Studio-1.2.4-source
+          path: Taba-Studio-1.2.4-source.zip
           if-no-files-found: error

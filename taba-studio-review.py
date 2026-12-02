@@ -15,7 +15,7 @@ def write(f,s):
     (root/f).write_text(s)
     print('Updated',f,hashlib.sha256(s.encode()).hexdigest())
 s=(root/'lib/main.dart').read_text()
-s=replace(s,"WidgetsFlutterBinding.ensureInitialized();runApp", "WidgetsFlutterBinding.ensureInitialized();WidgetsBinding.instance.imageCache.maximumSizeBytes=48*1024*1024;runApp")
+s=replace(s,"WidgetsFlutterBinding.ensureInitialized();runApp", "WidgetsFlutterBinding.ensureInitialized();PaintingBinding.instance.imageCache.maximumSizeBytes=48*1024*1024;runApp")
 s=replace(s,"final dropped=<Uint8List>[];","final dropped=<Uint8List>[];\n  String archiveQuery='';\n  Future<void> thumbnailTail=Future<void>.value();")
 s=line(s,"  Future<Uint8List> small(",'''  Future<Uint8List> small(String id){
     final existing=thumbs[id];if(existing!=null)return existing;
@@ -213,3 +213,176 @@ p=root/'analysis_options.yaml'
 a=p.read_text()
 assert hashlib.sha256(p.read_bytes()).hexdigest()=='60070721e378ad90960845967644eec0aed9a5c5213161f7112b8785f5965d4d'
 write('analysis_options.yaml',replace(a,'    deprecated_member_use: ignore\n',''))
+
+# User-reported fixes: keep the home independent, reduce preview work and add real scan modes.
+s=(root/'lib/main.dart').read_text()
+s=replace(s,"import 'dart:io';","import 'dart:io';\nimport 'dart:ui' as ui;")
+s=replace(s,"const SizedBox(width:10),homePreview()","const SizedBox(width:10),const ExcludeSemantics(child:Icon(Icons.document_scanner_outlined,color:Colors.white70,size:62))")
+s=replace(s,"Text(p.name,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white)),Text('\${p.pieces.length} مستمسك · \${p.pageCount} صفحة · \${p.paper.size}',style:const TextStyle(color:Colors.white70,fontSize:12))".replace(r'\$','$'),"const Text('مسح المستمسكات وتجهيز الطباعة',style:TextStyle(color:Colors.white70,fontSize:13))")
+# Native codec decodes a bounded preview instead of Dart decoding and re-encoding the full scan.
+s=replace(s,"compute(thumbnail,await v.image(id))","sheetThumbnail(await v.image(id))")
+s=replace(s,"Project get p=>project!;Vault get v=>vault!;","""Project get p=>project!;Vault get v=>vault!;
+  Project? _layoutOwner;
+  List<Placement> _cachedLayout=const [];
+  List<Placement> get visibleLayout {
+    if(!identical(_layoutOwner,p)){_layoutOwner=p;_cachedLayout=p.layout;}
+    return _cachedLayout;
+  }
+  Future<Uint8List> sheetThumbnail(Uint8List bytes)async{
+    final buffer=await ui.ImmutableBuffer.fromUint8List(bytes);
+    ui.ImageDescriptor? descriptor;ui.Codec? codec;ui.Image? image;
+    try{
+      descriptor=await ui.ImageDescriptor.encoded(buffer);
+      final ratio=math.min(1.0,640/math.max(descriptor.width,descriptor.height));
+      codec=await descriptor.instantiateCodec(targetWidth:math.max(1,(descriptor.width*ratio).round()),targetHeight:math.max(1,(descriptor.height*ratio).round()));
+      image=(await codec.getNextFrame()).image;
+      final data=await image.toByteData(format:ui.ImageByteFormat.png);
+      if(data==null)throw StateError('تعذر إنشاء المعاينة');
+      return data.buffer.asUint8List(data.offsetInBytes,data.lengthInBytes);
+    }finally{image?.dispose();codec?.dispose();descriptor?.dispose();buffer.dispose();}
+  }""")
+s=replace(s,"final list=p.layout.where((a)=>a.page==page).toList();","final list=visibleLayout.where((a)=>a.page==page).toList();")
+s=replace(s,"final placement=a==null?null:p.layout.firstWhere","final placement=a==null?null:visibleLayout.firstWhere")
+s=replace(s,"  Widget action(String label,IconData icon,VoidCallback? callback)=>OutlinedButton.icon(onPressed:busy?null:callback,icon:Icon(icon,size:19),label:Text(label));","""  Widget action(String label,IconData icon,VoidCallback? callback){
+    final color=label.contains('حذف')?const Color(0xffb74b54):label.contains('صفحة')||label.contains('ورقة')?const Color(0xff287d89):label.contains('تراجع')||label.contains('إعادة')?const Color(0xff5269bc):label.contains('تدوير')||label.contains('قلب')?const Color(0xff9163be):const Color(0xff21856e);
+    final enabled=!busy&&callback!=null;
+    return SizedBox(width:132,height:108,child:Opacity(opacity:enabled?1:.45,child:ToolCard(title:label,icon:icon,color:color,onTap:enabled?callback:null)));
+  }""")
+s=replace(s,"return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Wrap(spacing:6,runSpacing:4,children:[action('ورقة ومقاسات'","return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const SectionTitle('الورقة والتراجع'),Wrap(spacing:8,runSpacing:8,children:[action('ورقة ومقاسات'")
+s=replace(s,"Text('أدوات المستمسك المحدد',style:Theme.of(context).textTheme.titleSmall),Wrap(spacing:6,runSpacing:4","const SectionTitle('أدوات المستمسك المحدد'),Wrap(spacing:8,runSpacing:8")
+s=replace(s,"action('تحرير وقص',Icons.crop,()=>run(()=>edit(a))),","action('تحرير وقص',Icons.crop,()=>run(()=>edit(a))),action('إزالة الظلال',Icons.wb_sunny_outlined,()=>run(()=>edit(a,adjust:true))),")
+s=replace(s,"child:const Chip(avatar:Icon(Icons.align_horizontal_center),label:Text('محاذاة'))","child:const SizedBox(width:132,height:108,child:ToolCard(title:'محاذاة',icon:Icons.align_horizontal_center,color:Color(0xff896b36)))")
+s=replace(s,"builder:(c)=>SafeArea(child:SingleChildScrollView(padding:const EdgeInsets.all(16),child:toolbar()))","isScrollControlled:true,builder:(c)=>SafeArea(child:FractionallySizedBox(heightFactor:.80,child:SingleChildScrollView(padding:const EdgeInsets.all(16),child:toolbar())))")
+# Retain all old entry points, but make the scanner picker available from Add and gallery.
+s=replace(s,"case 'camera':await camera();break;","case 'camera':await scanOptions();break;")
+start=s.index("  Future<void> scanOptions() async {")
+end=s.index("  Future<void> recoverCapture()",start)
+s=s[:start]+'''  Future<void> scanOptions() async {
+    var mode=ScanMode.document;
+    var limit=qualityLimit;var edges=autoEdges;var crop=true;
+    final start=await showModalBottomSheet<bool>(context:context,showDragHandle:true,isScrollControlled:true,builder:(c)=>StatefulBuilder(builder:(ctx,update)=>SafeArea(child:FractionallySizedBox(heightFactor:.85,child:ListView(padding:const EdgeInsets.fromLTRB(16,0,16,20),children:[
+      const SectionTitle('خيارات المسح السريع'),
+      const Text('اختر نوع المستند؛ لكل وضع إعداد معالجة مناسب.'),
+      const SizedBox(height:8),
+      LayoutBuilder(builder:(ctx,box)=>Wrap(spacing:8,runSpacing:8,children:[for(final m in ScanMode.values.where((m)=>m!=ScanMode.original))
+        SizedBox(width:(box.maxWidth-8)/2,height:88,child:Material(color:mode==m?Theme.of(ctx).colorScheme.primaryContainer:Theme.of(ctx).colorScheme.surface,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16),side:BorderSide(color:mode==m?Theme.of(ctx).colorScheme.primary:Theme.of(ctx).colorScheme.outlineVariant)),child:InkWell(borderRadius:BorderRadius.circular(16),onTap:()=>update((){mode=m;crop=m!=ScanMode.photo;edges=m!=ScanMode.book&&m!=ScanMode.photo;if(m==ScanMode.hd)limit=4200;}),child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisAlignment:MainAxisAlignment.center,children:[Row(children:[Icon(scanIcon(m),size:22,color:Theme.of(ctx).colorScheme.primary),const Spacer(),if(mode==m)const Icon(Icons.check_circle,size:18)]),const SizedBox(height:4),Text(scanTitle(m),maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.bold))]))))
+      ])),
+      const SizedBox(height:8),Text(scanHint(mode)),
+      const SectionTitle('جودة الالتقاط'),
+      Wrap(spacing:8,children:[for(final option in const [(1600,'سريع'),(3000,'متوازن'),(4200,'دقة عالية')])ChoiceChip(label:Text(option.$2),selected:limit==option.$1,onSelected:(_)=>update(()=>limit=option.$1))]),
+      SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('فتح محرر القص بعد الالتقاط'),value:crop,onChanged:mode==ScanMode.book?null:(x)=>update(()=>crop=x)),
+      SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('اكتشاف الحواف تلقائياً'),value:edges,onChanged:crop&&mode!=ScanMode.book?(x)=>update(()=>edges=x):null),
+      FilledButton.icon(onPressed:()=>Navigator.pop(c,true),icon:const Icon(Icons.camera_alt_outlined),label:const Text('التقاط الصورة'))
+    ]))))));
+    if(start!=true||!mounted)return;
+    setState((){qualityLimit=limit;autoEdges=edges;tab=1;});
+    await persistOptions();if(mounted)await camera(crop:crop,mode:mode);
+  }
+'''+s[end:]
+s=replace(s,"Future<void> addSource(Uint8List input,{required bool crop})","Future<void> addSource(Uint8List input,{required bool crop,ScanMode mode=ScanMode.original})")
+s=replace(s,"await storePiece(bytes,bytes,const EditSpec());return;","final spec=scanModeEdit(mode);final result=isIdentityEdit(spec)?bytes:await compute(processImage,ProcessRequest(bytes,spec));await storePiece(bytes,result,spec);return;")
+s=replace(s,"var initial=const EditSpec();final previous","var initial=scanModeEdit(mode);final previous")
+s=replace(s,"multiple:true,autoDetect:autoEdges&&previous.isEmpty","multiple:mode!=ScanMode.book,autoDetect:autoEdges&&previous.isEmpty&&mode!=ScanMode.book")
+s=replace(s,"if(!r.another)return;previous.add(r.spec.quad);","if(mode==ScanMode.book){if(previous.isNotEmpty)return;previous.add(r.spec.quad);initial=scanModeEdit(mode,second:true);continue;}if(!r.another)return;previous.add(r.spec.quad);")
+s=replace(s,"initial=EditSpec(quad:validQuad(q)?q:fullQuad);","initial=scanModeEdit(mode).copy(quad:validQuad(q)?q:fullQuad);")
+old=[l for l in s.splitlines() if l.startswith('  Future<void> camera(')]
+assert len(old)==1
+s=replace(s,old[0],'''  Future<void> camera({bool crop=true,ScanMode mode=ScanMode.original})async{
+    var count=0;
+    while(mounted){
+      final file=await ImagePicker().pickImage(source:ImageSource.camera,maxWidth:qualityLimit.toDouble(),maxHeight:qualityLimit.toDouble(),imageQuality:qualityLimit==1600?88:95);
+      if(file==null)return;
+      final before=p.pieces.length;
+      try{await addSource(await file.readAsBytes(),crop:crop,mode:mode);}finally{try{await File(file.path).delete();}catch(_){}}
+      if(!mounted||p.pieces.length==before)return;
+      count++;
+      if(mode==ScanMode.idCard&&count==1){if(!await confirm('تصوير الوجه الخلفي للبطاقة؟'))return;}
+      else if(mode==ScanMode.batch){if(!await confirm('مسح مستند آخر؟'))return;}
+      else{return;}
+    }
+  }''')
+# Mode labels and icons are distinct from their processing presets.
+s=replace(s,"double? calibrationScale(double? measured)",'''String scanTitle(ScanMode m)=>switch(m){
+  ScanMode.original=>'الأصل',ScanMode.document=>'مستند',ScanMode.idCard=>'بطاقة وهوية',ScanMode.book=>'كتاب مفتوح',ScanMode.whiteboard=>'سبورة',ScanMode.receipt=>'وصل وفاتورة',ScanMode.photo=>'صورة ملونة',ScanMode.mono=>'نص أبيض وأسود',ScanMode.batch=>'مسح متتابع',ScanMode.hd=>'مسح عالي الدقة'
+};
+IconData scanIcon(ScanMode m)=>switch(m){
+  ScanMode.original=>Icons.image_outlined,ScanMode.document=>Icons.description_outlined,ScanMode.idCard=>Icons.badge_outlined,ScanMode.book=>Icons.menu_book,ScanMode.whiteboard=>Icons.dashboard_outlined,ScanMode.receipt=>Icons.receipt_long,ScanMode.photo=>Icons.photo_camera_outlined,ScanMode.mono=>Icons.text_fields,ScanMode.batch=>Icons.collections_outlined,ScanMode.hd=>Icons.hd_outlined
+};
+String scanHint(ScanMode m)=>switch(m){
+  ScanMode.book=>'قص نصف الكتاب الأيمن ثم الأيسر من الالتقاط نفسه؛ يمكن ضبط كل إطار يدوياً. لا يوجد تصحيح انحناء الكتاب بعد.',
+  ScanMode.idCard=>'معالجة ملونة لطيفة، مع إمكانية تصوير الوجه الخلفي بعد الأمامي.',
+  ScanMode.batch=>'التقط واعتمد المستندات تباعاً دون الرجوع للرئيسية.',
+  ScanMode.photo=>'ألوان أصلية دون فلتر افتراضي.',
+  ScanMode.whiteboard=>'رفع التباين وتخفيف الظلال مع الحفاظ على الألوان.',
+  ScanMode.receipt=>'تخفيف الظلال وتحسين وضوح النصوص الباهتة.',
+  ScanMode.mono=>'تحويل النص إلى أبيض وأسود مع تخفيف الظلال.',
+  ScanMode.hd=>'الالتقاط حتى 4200 بكسل على أطول ضلع؛ يستغرق وقتاً أطول.',
+  _=>'تصحيح منظور المستند وتخفيف الظلال.'
+};
+double? calibrationScale(double? measured)''')
+# Keep a long modal test reliable when quality choices are below the fold.
+write('lib/main.dart',s)
+s=(root/'lib/engine.dart').read_text()
+s=replace(s,"bool isIdentityEdit(EditSpec e)=>",'''enum ScanMode {original,document,idCard,book,whiteboard,receipt,photo,mono,batch,hd}
+EditSpec scanModeEdit(ScanMode mode,{bool second=false})=>switch(mode){
+  ScanMode.original||ScanMode.photo=>const EditSpec(),
+  ScanMode.document||ScanMode.batch=>const EditSpec(shadow:true,contrast:1.12),
+  ScanMode.idCard=>const EditSpec(contrast:1.05,sharpness:.12),
+  ScanMode.book=>EditSpec(quad:second?const [0.0,0.0,.5,0.0,.5,1.0,0.0,1.0]:const [.5,0.0,1.0,0.0,1.0,1.0,.5,1.0],shadow:true,contrast:1.08),
+  ScanMode.whiteboard=>const EditSpec(shadow:true,contrast:1.35,brightness:1.10),
+  ScanMode.receipt=>const EditSpec(shadow:true,gray:true,contrast:1.3,brightness:1.08),
+  ScanMode.mono=>const EditSpec(shadow:true,mono:true,contrast:1.25),
+  ScanMode.hd=>const EditSpec(contrast:1.05,sharpness:.18)
+};
+bool isIdentityEdit(EditSpec e)=>''')
+s=replace(s,"final s=decode(request.bytes),m=homography(q);","final s=decode(request.bytes);final whole=validQuad(q)&&List.generate(8,(i)=>q[i]==fullQuad[i]).every((v)=>v);final m=whole?null:homography(q);")
+s=replace(s,"final width=math.max(dist(0,1),dist(2,3)),height=math.max(dist(0,3),dist(1,2));","final width=whole?s.width.toDouble():math.max(dist(0,1),dist(2,3)),height=whole?s.height.toDouble():math.max(dist(0,3),dist(1,2));")
+s=replace(s,"var out=im.Image(width:w,height:h,numChannels:3);\n  for(var y=0;y<h;y++)","var out=whole?(w==s.width&&h==s.height?s:im.copyResize(s,width:w,height:h)):im.Image(width:w,height:h,numChannels:3);\n  if(!whole)for(var y=0;y<h;y++)")
+s=replace(s,"d=m[6]*u+m[7]*v+1;","d=m![6]*u+m[7]*v+1;")
+s=replace(s,"  for(var y=0;y<h;y++){for(var x=0;x<w;x++){\n    final a=out.getPixel","  if(e.shadow||e.gray||e.mono||e.contrast!=1||e.brightness!=1)for(var y=0;y<h;y++){for(var x=0;x<w;x++){\n    final a=out.getPixel")
+write('lib/engine.dart',s)
+s=(root/'lib/model.dart').read_text()
+s=replace(s,"final l=layout;\n    return math.max(1,l.isEmpty?0:l.map((a)=>a.page+1).reduce(math.max));","if(!paper.valid||pieces.isEmpty)return 1;\n    if(paper.fullPage)return pieces.length;\n    if(!paper.free)return (pieces.length+paper.capacity-1)~/paper.capacity;\n    return math.max(1,pieces.map((a)=>a.page+1).reduce(math.max));")
+write('lib/model.dart',s)
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,"children:[Wrap(spacing:6,children:[FilterChip(label:const Text('ملون')","children:[Card(color:Theme.of(context).colorScheme.primaryContainer,child:SwitchListTile(secondary:const Icon(Icons.wb_sunny_outlined),title:const Text('إزالة الظلال'),subtitle:const Text('تخفيف الظلال وتصحيح إضاءة الورقة'),value:spec.shadow,onChanged:busy?null:(v){setState(()=>spec=spec.copy(shadow:v));if(thumb!=null)render();})),const SizedBox(height:8),Wrap(spacing:6,children:[FilterChip(label:const Text('ملون')")
+s=replace(s,",FilterChip(label:const Text('تقليل الظلال'),selected:spec.shadow,onSelected:busy||(showPreview&&!widget.adjustOnly)?null:(v)=>setState(()=>spec=spec.copy(shadow:v)))","")
+# Do not put a full-size image through the expensive render on entry; source is available immediately.
+s=replace(s,"if(widget.adjustOnly){await render();}else if(widget.autoDetect){await auto();}","if(widget.adjustOnly&&!isIdentityEdit(spec)){await render();}else if(!widget.adjustOnly&&widget.autoDetect){await auto();}")
+# Avoid unnecessary repaint of identical frames.
+s=replace(s,"bool shouldRepaint(covariant CropPainter old)=>true;","bool shouldRepaint(covariant CropPainter old)=>old.image!=image||old.quad!=quad||old.previous!=previous||old.cursor!=cursor;")
+write('lib/editor.dart',s)
+s=(root/'pubspec.yaml').read_text();write('pubspec.yaml',replace(s,'version: 1.2.3+7','version: 1.2.4+8'))
+s=(root/'test/engine_test.dart').read_text()
+s=replace(s,"void main(){",'''void main(){
+  test('Scan modes configure actual processing rather than labels',(){
+    expect(scanModeEdit(ScanMode.document).shadow,isTrue);
+    expect(scanModeEdit(ScanMode.mono).mono,isTrue);
+    expect(isIdentityEdit(scanModeEdit(ScanMode.photo)),isTrue);
+    expect(scanModeEdit(ScanMode.receipt).gray,isTrue);
+    expect(scanModeEdit(ScanMode.whiteboard).contrast,greaterThan(1));
+    final right=scanModeEdit(ScanMode.book),left=scanModeEdit(ScanMode.book,second:true);
+    expect(validQuad(right.quad),isTrue);expect(validQuad(left.quad),isTrue);
+    expect(right.quad[0],.5);expect(left.quad[2],.5);
+  });
+  test('Full frame filtering keeps original pixel dimensions',(){
+    final src=im.Image(width:120,height:80,numChannels:3);
+    im.fill(src,color:im.ColorRgb8(150,120,90));
+    final out=im.decodeJpg(processImage(ProcessRequest(im.encodeJpg(src),const EditSpec(gray:true))))!;
+    expect(out.width,120);expect(out.height,80);
+    final pixel=out.getPixel(20,20);expect((pixel.r-pixel.g).abs(),lessThan(3));
+  });''')
+write('test/engine_test.dart',s)
+s=(root/'test/studio_flow_test.dart').read_text()
+s=replace(s,"expect(find.text('خيارات المسح السريع'),findsOneWidget);expect(find.text('دقة عالية'),findsOneWidget);","expect(find.text('خيارات المسح السريع'),findsOneWidget);expect(find.text('كتاب مفتوح'),findsOneWidget);await tester.scrollUntilVisible(find.text('دقة عالية'),220,scrollable:find.byType(Scrollable).last);expect(find.text('دقة عالية'),findsOneWidget);")
+s=s.replace("await tester.tapAt(const Offset(12,70));","await tester.tapAt(const Offset(12,40));")
+s=replace(s,"void main(){",'''void main(){
+  testWidgets('Home does not display the active paper or private project name',(tester)async{
+    await tester.binding.setSurfaceSize(const Size(390,844));addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(app(MemoryVault(),Brightness.light));await tester.pumpAndSettle();
+    expect(find.text('مشروع اختبار'),findsNothing);
+    expect(find.text('مسح المستمسكات وتجهيز الطباعة'),findsOneWidget);
+    expect(find.byType(Image),findsNothing);
+    expect(tester.takeException(),isNull);
+  });''')
+write('test/studio_flow_test.dart',s)
