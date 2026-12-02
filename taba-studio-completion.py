@@ -450,7 +450,8 @@ List<double> detectQuad(Uint8List data){
 write('lib/engine.dart',s)
 s=(root/'lib/editor.dart').read_text()
 s=replace(s,'bool compareOriginal=false,showHistogram=false;','bool compareOriginal=false,showHistogram=false,largePreview=false;\n  List<double>? dragBase;Offset? dragOrigin;')
-s=replace(s,'if(widget.adjustOnly)showPreview=true;','showPreview=true;')
+assert s.count('if(widget.adjustOnly)showPreview=true;')==2
+s=s.replace('if(widget.adjustOnly)showPreview=true;','showPreview=true;')
 s=s.replace('if(widget.adjustOnly&&thumb!=null)live.submit(spec);','if(thumb!=null)live.submit(spec);')
 s=replace(s,'else if(widget.autoDetect){await auto();}','else if(widget.autoDetect){await auto();}else{live.submit(spec);}')
 s=replace(s,"if(mounted)setState(()=>spec=spec.copy(quad:q));","if(mounted){setState(()=>spec=spec.copy(quad:q));if(thumb!=null)live.submit(spec);}")
