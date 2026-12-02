@@ -62,3 +62,7 @@ page.write_text(s, encoding="utf-8")
 for relative in ("lib/batch_records.dart", "test/batch_records_test.dart"):
     shutil.copyfile(overlay / relative, project / relative)
 print("Studio native batch records module integrated; existing source archive preserved.")
+
+# Apply opt-in report improvements only after the original baseline is validated.
+import runpy
+runpy.run_path(str(overlay / 'print_cells.py'), run_name='__main__')
