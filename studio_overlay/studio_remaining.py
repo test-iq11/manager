@@ -338,14 +338,16 @@ canvas_patch('lib/print_template.dart',"'subtitle':'','footer':'','font':", "'su
 canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)", """    final height=t['canvasHeight'], blocks=t['canvas'];
     if(height is! int||height<60||height>240||blocks is! List||blocks.length>12)throw const FormatException('مساحة التصميم غير صالحة');
     for(final raw in blocks){
-      if(raw is! Map||!const {'kind','x','y','w','h','text','rowId','fieldId'}.containsAll(raw.keys)||!['text','image'].contains(raw['kind']))throw const FormatException('عنصر تصميم غير صالح');
+      if(raw is! Map||!const {'kind','x','y','w','h','text','rowId','fieldId'}.containsAll(raw.keys)||!['text','image','field','rectangle'].contains(raw['kind']))throw const FormatException('عنصر تصميم غير صالح');
       for(final key in ['x','y','w','h']){if(raw[key] is! int)throw const FormatException('إحداثيات غير صالحة');}
       final x=raw['x'] as int,y=raw['y'] as int,w=raw['w'] as int,h=raw['h'] as int;
       if(x<0||y<0||w<10||h<15||x+w>100||y+h>100)throw const FormatException('عنصر خارج مساحة التصميم');
       if(raw['kind']=='text'){
         if(raw['text'] is! String||(raw['text'] as String).length>100||raw.containsKey('rowId')||raw.containsKey('fieldId'))throw const FormatException('نص تصميم غير صالح');
+      }else if(raw['kind']=='rectangle'){
+        if(raw.containsKey('text')||raw.containsKey('rowId')||raw.containsKey('fieldId'))throw const FormatException('شكل غير صالح');
       }else{
-        if(raw['rowId'] is! String||raw['fieldId'] is! String||!RegExp(r'^[a-z][a-z0-9_]{2,79}$').hasMatch(raw['rowId'] as String)||!RegExp(r'^[a-z][a-z0-9_]{2,79}$').hasMatch(raw['fieldId'] as String)||raw.containsKey('text'))throw const FormatException('مرجع صورة غير صالح');
+        if(raw['rowId'] is! String||raw['fieldId'] is! String||!RegExp(r'^[a-z][a-z0-9_]{2,79}$').hasMatch(raw['rowId'] as String)||!RegExp(r'^[a-z][a-z0-9_]{2,79}$').hasMatch(raw['fieldId'] as String)||raw.containsKey('text'))throw const FormatException('مرجع حقل غير صالح');
       }
     }
     final ids=(page['fields'] as List)""")
@@ -361,8 +363,16 @@ canvas_patch('lib/advanced_forms_export.dart',"    doc.addPage(pw.MultiPage(page
         final ci=PrintTemplate.fields(p).indexWhere((f)=>f['id']==b['fieldId']);
         final found=pics.where((item)=>item.media.row==ri+1&&item.media.column==ci&&ri>=0&&ci>=0);
         child=found.isEmpty?pw.Text('الصورة غير متاحة',style:pw.TextStyle(fontSize:9)):pw.Image(pw.MemoryImage(found.first.png),width:w,height:h,fit:pw.BoxFit.contain);
+      }else if(b['kind']=='rectangle'){
+        child=pw.Container(width:w,height:h,decoration:pw.BoxDecoration(border:pw.Border.all(color:c('bodyColor'),width:1)));
       }else{
-        child=pw.Text(b['text'] as String,maxLines:3,style:pw.TextStyle(fontSize:math.min(n('fontSize'),h/3),color:c('bodyColor')),textAlign:pw.TextAlign.center);
+        var content=b['text']?.toString()??'';
+        if(b['kind']=='field'){
+          final rows=AdvancedForms.maps(p['rows']).where((r)=>r['id']==b['rowId']);
+          final fields=PrintTemplate.fields(p).where((f)=>f['id']==b['fieldId']&&!['image','file','attachment'].contains(f['type']));
+          content=rows.isEmpty||fields.isEmpty?'الحقل غير متاح':AdvancedForms.display((rows.first['values'] as Map)[b['fieldId']]);
+        }
+        child=pw.Text(content,maxLines:3,style:pw.TextStyle(fontSize:math.min(n('fontSize'),h/3),color:c('bodyColor')),textAlign:pw.TextAlign.center);
       }
       return pw.Positioned(left:usable*part('x'),top:canvasHeight*part('y'),child:pw.Container(width:w,height:h,alignment:pw.Alignment.center,child:child));
     }
@@ -385,6 +395,34 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
     final chosen=await showDialog<ReportMedia>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('صورة من السجلات'),children:[for(final m in media)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,m),child:Text('سجل '+m.row.toString()+' • '+m.name))]));
     if(chosen!=null&&mounted){_edit(()=>t['includeImages']=true);addBlock('image',media:chosen);}
   }
+  Future<void> chooseField() async {
+    final fields=PrintTemplate.fields({...p,'printTemplate':t}).where((f)=>!['image','file','attachment'].contains(f['type'])).toList();
+    final rows=AdvancedForms.maps(p['rows']);
+    if(fields.isEmpty||rows.isEmpty){_edit(()=>error='أضف سجلاً وحقلاً ظاهراً قبل ربط البيانات');return;}
+    final row=await showDialog<Map>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('اختر السجل'),children:[for(final r in rows)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,r),child:Text(r['id'].toString()))]));
+    if(row==null||!mounted)return;
+    final field=await showDialog<Map>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('اختر الحقل'),children:[for(final f in fields)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,f),child:Text(f['label'].toString()))]));
+    if(field==null||!mounted||blocks.length>=12)return;
+    _edit((){
+      blocks.add(<String,dynamic>{'kind':'field','x':0,'y':0,'w':40,'h':30,'rowId':row['id'],'fieldId':field['id']});
+      selected=blocks.length-1;
+    });
+  }
+  void moveLayer(int delta){
+    final to=selected+delta;
+    if(selected<0||selected>=blocks.length||to<0||to>=blocks.length)return;
+    _edit((){final item=blocks.removeAt(selected);blocks.insert(to,item);selected=to;});
+  }
+  void duplicateLayer(){
+    if(selected<0||selected>=blocks.length||blocks.length>=12)return;
+    _edit((){
+      final item=Map<String,dynamic>.from(blocks[selected]);
+      item['x']=((item['x'] as int)+4).clamp(0,100-(item['w'] as int)).toInt();
+      item['y']=((item['y'] as int)+4).clamp(0,100-(item['h'] as int)).toInt();
+      blocks.insert(selected+1,item);selected++;
+    });
+  }
+  String blockLabel(Map b)=>switch(b['kind']){'image'=>'صورة','rectangle'=>'إطار','field'=>'حقل مرتبط',_=>b['text']?.toString()??'نص'};
   Widget freeCanvas(){
     final chosen=selected>=0&&selected<blocks.length?blocks[selected]:null;
     final height=(t['canvasHeight'] as int).toDouble();
@@ -394,7 +432,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
     }
     return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Text('مساحة تصميم حرة — PDF',style:Theme.of(context).textTheme.titleMedium),
-      const Text('اسحب عناصر العنوان والصور داخل المساحة فوق الجدول. لا تؤثر هذه المساحة في Word أو Excel.'),
+      const Text('اسحب النصوص والصور والإطارات والحقول المرتبطة بالسجلات فوق الجدول. ترتيب الطبقات يطبق في ملف PDF فقط.'),
       number('canvasHeight','ارتفاع مساحة التصميم (نقطة)'),
       LayoutBuilder(builder:(context,box){
         final width=box.maxWidth;
@@ -410,7 +448,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
                 b['x']=((b['x'] as int)+d.delta.dx*100/width).round().clamp(0,100-(b['w'] as int)).toInt();
                 b['y']=((b['y'] as int)+d.delta.dy*100/height).round().clamp(0,100-(b['h'] as int)).toInt();
               }),
-              child:Container(decoration:BoxDecoration(color:Theme.of(context).colorScheme.secondaryContainer,border:Border.all(color:selected==i?Theme.of(context).colorScheme.primary:Theme.of(context).colorScheme.outline,width:selected==i?2:1)),alignment:Alignment.center,child:blocks[i]['kind']=='image'?const Icon(Icons.image_outlined):Text(blocks[i]['text'] as String,maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center)),
+              child:Container(decoration:BoxDecoration(color:Theme.of(context).colorScheme.secondaryContainer,border:Border.all(color:selected==i?Theme.of(context).colorScheme.primary:Theme.of(context).colorScheme.outline,width:selected==i?2:1)),alignment:Alignment.center,child:blocks[i]['kind']=='image'?const Icon(Icons.image_outlined):Text(blockLabel(blocks[i]),maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center)),
             ),
           ),
         ]));
@@ -418,7 +456,17 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
       Wrap(spacing:8,children:[
         OutlinedButton.icon(onPressed:blocks.length>=12?null:()=>addBlock('text'),icon:const Icon(Icons.text_fields),label:const Text('نص')),
         OutlinedButton.icon(onPressed:blocks.length>=12?null:choosePicture,icon:const Icon(Icons.add_photo_alternate_outlined),label:const Text('صورة')),
+        OutlinedButton.icon(onPressed:blocks.length>=12?null:chooseField,icon:const Icon(Icons.link),label:const Text('حقل بيانات')),
+        OutlinedButton.icon(onPressed:blocks.length>=12?null:()=>addBlock('rectangle'),icon:const Icon(Icons.crop_square),label:const Text('إطار')),
         if(chosen!=null)OutlinedButton.icon(onPressed:()=>_edit((){blocks.removeAt(selected);selected=-1;}),icon:const Icon(Icons.delete_outline),label:const Text('حذف العنصر')),
+      ]),
+      if(blocks.isNotEmpty)Wrap(spacing:6,runSpacing:6,children:[
+        for(var i=0;i<blocks.length;i++)ChoiceChip(label:Text((i+1).toString()+' • '+blockLabel(blocks[i]),overflow:TextOverflow.ellipsis),selected:selected==i,onSelected:(_)=>_edit(()=>selected=i)),
+      ]),
+      if(chosen!=null)Wrap(spacing:6,children:[
+        OutlinedButton.icon(onPressed:selected<blocks.length-1?()=>moveLayer(1):null,icon:const Icon(Icons.arrow_upward),label:const Text('إلى الأمام')),
+        OutlinedButton.icon(onPressed:selected>0?()=>moveLayer(-1):null,icon:const Icon(Icons.arrow_downward),label:const Text('إلى الخلف')),
+        OutlinedButton.icon(onPressed:blocks.length<12?duplicateLayer:null,icon:const Icon(Icons.copy),label:const Text('نسخ العنصر')),
       ]),
       if(chosen!=null)...[
         if(chosen['kind']=='text')TextFormField(key:ObjectKey(chosen),initialValue:chosen['text'] as String,maxLength:100,onChanged:(v)=>_edit(()=>chosen['text']=v)),
@@ -441,12 +489,15 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
  t['canvasHeight']=100;
  t['canvas']=[{'kind':'text','x':5,'y':5,'w':60,'h':30,'text':'عنوان حر'},{'kind':'image','x':65,'y':5,'w':30,'h':80,'rowId':(p['rows'] as List).first['id'],'fieldId':(p['fields'] as List).first['id']}];
  AdvancedForms.validatePage(p);
+ (t['canvas'] as List).insert(0,{'kind':'rectangle','x':0,'y':0,'w':100,'h':100});
+ (t['canvas'] as List).add({'kind':'field','x':0,'y':0,'w':50,'h':20,'rowId':(p['rows'] as List).first['id'],'fieldId':(p['fields'] as List).first['id']});
+ AdvancedForms.validatePage(p);
  final restored=AdvancedForms.decode(AdvancedForms.encode({'schema':1,'pages':[p]}));
  final restoredPage=(restored['pages'] as List).single as Map;
  expect((restoredPage['printTemplate'] as Map)['canvas'],t['canvas']);
  final pdf=await AdvancedFormsExport.pdf(p);
  expect(ascii.decode(pdf.take(4).toList()),'%PDF');
- (t['canvas'] as List).first['w']=100;
+ (t['canvas'] as List).first['w']=101;
  expect(()=>AdvancedForms.validatePage(p),throwsFormatException);
  });
  test('old profiles do not embed images silently'""")
