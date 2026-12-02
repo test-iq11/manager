@@ -105,6 +105,26 @@ jobs:
         working-directory: ${{ steps.project.outputs.directory }}
       - run: flutter test
         working-directory: ${{ steps.project.outputs.directory }}
+      - name: Verify visual audit evidence
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path('build/studio-visual-audit')
+          expected={f'{s}_{m}_{v}.png' for s in ['schedule','records','library','lists','questions','khattati','notifications','schoolTools'] for m in ['light','dark'] for v in ['original','edit']}
+          actual={p.name for p in root.glob('*.png') if p.stat().st_size>1000 and p.read_bytes()[:8]==b'\x89PNG\r\n\x1a\n'}
+          assert actual==expected, f'Missing visual audit screenshots: {expected-actual}'
+          print('Verified 32 Flutter-rendered screenshots (not manual visual approval).')
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: studio-visual-audit
+          path: |
+            ${{ steps.project.outputs.directory }}/build/studio-visual-audit/
+            ${{ steps.project.outputs.directory }}/PHASE-ONE-INDIVIDUAL-AUDIT.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Prepare required Android NDK with integrity checks and retries
         shell: bash
         run: |

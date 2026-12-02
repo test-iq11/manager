@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +22,22 @@ void phone(WidgetTester t){
   t.view.physicalSize=const Size(400,900);
   addTearDown(t.view.resetDevicePixelRatio);
   addTearDown(t.view.resetPhysicalSize);
+}
+
+Future<void> capture(WidgetTester t,String name) async {
+  final boundary=t.renderObject<RenderRepaintBoundary>(find.byKey(const ValueKey('studio-audit-capture')));
+  final image=await t.runAsync(()=>boundary.toImage(pixelRatio:1));
+  expect(image,isNotNull);
+  try{
+    final bytes=await t.runAsync(()=>image!.toByteData(format:ui.ImageByteFormat.png));
+    expect(bytes,isNotNull);
+    final raw=bytes!.buffer.asUint8List(bytes.offsetInBytes,bytes.lengthInBytes);
+    expect(raw.length,greaterThan(1000),reason:name);
+    await t.runAsync(()async{
+      final dir=await Directory('build/studio-visual-audit').create(recursive:true);
+      await File(dir.path+'/'+name+'.png').writeAsBytes(raw,flush:true);
+    });
+  }finally{image?.dispose();}
 }
 
 void main(){
@@ -125,10 +144,10 @@ void main(){
             await rootBundle.loadString('assets/qawaemi/templates.json');
             await rootBundle.load('assets/qawaemi/logo.png');
           }
-          await t.pumpWidget(ManagerMaterialApp(dark:dark,home:NativeSectionPreview(
+          await t.pumpWidget(RepaintBoundary(key:const ValueKey('studio-audit-capture'),child:ManagerMaterialApp(dark:dark,home:NativeSectionPreview(
             scope:scope,settings:const {},sections:const {},dark:dark,planDraft:plans,libraryDraft:library,
             onElementAppearanceChanged:(_){},
-          )));
+          ))));
           final deadline=DateTime.now().add(const Duration(seconds:15));
           while(DateTime.now().isBefore(deadline)){
             await Future<void>.delayed(const Duration(milliseconds:50));
@@ -146,12 +165,14 @@ void main(){
         expect(t.takeException(),isNull,reason:scope);
         final mounted=t.widgetList<NativeElement>(find.byType(NativeElement)).map((e)=>e.id).toSet();
         expect(mounted,isNotEmpty,reason:'No original editable control rendered: $scope');
+        await capture(t,scope+'_'+(dark?'dark':'light')+'_original');
         final scopeWidget=t.widget<NativeElementScope>(find.byType(NativeElementScope).first);
         final editor=scopeWidget.notifier!;
         editor.toggle();await t.pump(const Duration(milliseconds:300));
         expect(t.takeException(),isNull,reason:'Editing: $scope');
         expect(find.byType(ErrorWidget),findsNothing);
         expect(find.byWidgetPredicate((w)=>w is GestureDetector&&w.key is ValueKey<String>&&((w.key as ValueKey<String>).value.startsWith('native-edit-'))),findsWidgets);
+        await capture(t,scope+'_'+(dark?'dark':'light')+'_edit');
         editor.toggle();await t.pump(const Duration(milliseconds:300));
         expect(t.takeException(),isNull,reason:'Restored: $scope');
         debugPrint('AUDIT_NATIVE_SCREEN $scope dark=$dark mounted=${mounted.length}');
