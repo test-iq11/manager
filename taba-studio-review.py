@@ -265,7 +265,7 @@ s=s[:start]+'''  Future<void> scanOptions() async {
       const Text('اختر نوع المستند؛ لكل وضع إعداد معالجة مناسب.'),
       const SizedBox(height:8),
       LayoutBuilder(builder:(ctx,box)=>Wrap(spacing:8,runSpacing:8,children:[for(final m in ScanMode.values.where((m)=>m!=ScanMode.original))
-        SizedBox(width:(box.maxWidth-8)/2,height:88,child:Material(color:mode==m?Theme.of(ctx).colorScheme.primaryContainer:Theme.of(ctx).colorScheme.surface,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16),side:BorderSide(color:mode==m?Theme.of(ctx).colorScheme.primary:Theme.of(ctx).colorScheme.outlineVariant)),child:InkWell(borderRadius:BorderRadius.circular(16),onTap:()=>update((){mode=m;crop=m!=ScanMode.photo;edges=m!=ScanMode.book&&m!=ScanMode.photo;if(m==ScanMode.hd)limit=4200;}),child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisAlignment:MainAxisAlignment.center,children:[Row(children:[Icon(scanIcon(m),size:22,color:Theme.of(ctx).colorScheme.primary),const Spacer(),if(mode==m)const Icon(Icons.check_circle,size:18)]),const SizedBox(height:4),Text(scanTitle(m),maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.bold))]))))
+        SizedBox(width:(box.maxWidth-8)/2,height:88,child:Material(color:mode==m?Theme.of(ctx).colorScheme.primaryContainer:Theme.of(ctx).colorScheme.surface,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16),side:BorderSide(color:mode==m?Theme.of(ctx).colorScheme.primary:Theme.of(ctx).colorScheme.outlineVariant)),child:InkWell(borderRadius:BorderRadius.circular(16),onTap:()=>update((){mode=m;crop=m!=ScanMode.photo;edges=m!=ScanMode.book&&m!=ScanMode.photo;if(m==ScanMode.hd)limit=4200;}),child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisAlignment:MainAxisAlignment.center,children:[Row(children:[Icon(scanIcon(m),size:22,color:Theme.of(ctx).colorScheme.primary),const Spacer(),if(mode==m)const Icon(Icons.check_circle,size:18)]),const SizedBox(height:4),Text(scanTitle(m),maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.bold))])))))
       ])),
       const SizedBox(height:8),Text(scanHint(mode)),
       const SectionTitle('جودة الالتقاط'),
@@ -273,7 +273,7 @@ s=s[:start]+'''  Future<void> scanOptions() async {
       SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('فتح محرر القص بعد الالتقاط'),value:crop,onChanged:mode==ScanMode.book?null:(x)=>update(()=>crop=x)),
       SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('اكتشاف الحواف تلقائياً'),value:edges,onChanged:crop&&mode!=ScanMode.book?(x)=>update(()=>edges=x):null),
       FilledButton.icon(onPressed:()=>Navigator.pop(c,true),icon:const Icon(Icons.camera_alt_outlined),label:const Text('التقاط الصورة'))
-    ]))))));
+    ])))));
     if(start!=true||!mounted)return;
     setState((){qualityLimit=limit;autoEdges=edges;tab=1;});
     await persistOptions();if(mounted)await camera(crop:crop,mode:mode);
