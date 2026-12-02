@@ -1,8 +1,8 @@
-name: Taba baseline verification
+name: Taba Studio 1.2.1 verification
 on:
   workflow_dispatch:
   push:
-    branches: [taba-baseline-verification]
+    branches: [taba-studio-1.2.1]
 permissions:
   contents: read
 jobs:
@@ -71,6 +71,46 @@ jobs:
                   s=s.replace(old,new)
               p.write_text(s)
           PY
+      - name: Apply and authenticate Studio source changes
+        working-directory: ${{ steps.locate.outputs.root }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          root=Path.cwd()
+          digest=lambda s: hashlib.sha256(s.encode('utf-8')).hexdigest()
+          changes={}
+          for filename in ['taba-core-patch.json','taba-ui-patch.json']:
+              for path,entry in json.loads((root.parent/filename).read_text()).items():
+                  assert path not in changes,path
+                  changes[path]=entry
+          assert len(changes)==11
+          results={}
+          for path,entry in changes.items():
+              p=root/path
+              assert p.resolve().is_relative_to(root)
+              if 'new' in entry:
+                  assert not p.exists(),path
+                  s=entry['new']
+              else:
+                  s=p.read_text()
+                  assert digest(s)==entry['before'],('baseline hash mismatch',path,digest(s))
+                  for i,j,replacement in reversed(entry['edits']):
+                      s=s[:i]+replacement+s[j:]
+              assert digest(s)==entry['after'],('result hash mismatch',path,digest(s))
+              results[path]=s
+          for path,s in results.items():
+              (root/path).write_text(s)
+              print('Verified',path,digest(s))
+          assert 'version: 1.2.1+5' in (root/'pubspec.yaml').read_text()
+          PY
+      - name: Install PDF geometry verification tools
+        run: |
+          if ! command -v pdfinfo >/dev/null || ! command -v pdftoppm >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y poppler-utils
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -98,6 +138,13 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Taba-Android-APK
+          name: Taba-Studio-1.2.1-APK
           path: ${{ steps.locate.outputs.root }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+      - name: Upload resolved dependency lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Taba-1.2.1-Dependency-Lock
+          path: ${{ steps.locate.outputs.root }}/pubspec.lock
+          if-no-files-found: ignore
