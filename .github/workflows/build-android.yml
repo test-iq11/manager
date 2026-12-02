@@ -138,7 +138,10 @@ jobs:
           PY
       - name: Apply reviewed Studio improvements
         working-directory: ${{ steps.locate.outputs.root }}
-        run: python3 ../taba-studio-review.py
+        run: |
+          python3 ../taba-studio-review.py
+          python3 ../taba-studio-refinements.py
+          python3 ../taba-studio-completion.py
       - name: Restore previously verified dependency lock
         uses: actions/download-artifact@v4
         with:
