@@ -660,3 +660,401 @@ void main(){
   });
 }
 ''')
+
+
+# Studio 2: layer metadata, transparent editable overlays, and atomic batch processing.
+s=(root/'lib/model.dart').read_text()
+s=replace(s,'  final bool fit;\n  const Piece','  final bool fit,locked,hidden;\n  final String kind,label;\n  final int argb;\n  const Piece')
+s=replace(s,'this.page=0,this.fit=true});','this.page=0,this.fit=true,this.locked=false,this.hidden=false,this.kind=\'image\',this.label=\'\',this.argb=0xff222222});')
+s=replace(s,'Piece copy({String? id,String? result,EditSpec? edit,double? x,double? y,double? w,double? h,int? page,bool? fit})=>Piece(id:id??this.id,source:source,result:result??this.result,edit:edit??this.edit,x:x??this.x,y:y??this.y,w:w??this.w,h:h??this.h,page:page??this.page,fit:fit??this.fit);','Piece copy({String? id,String? source,String? result,EditSpec? edit,double? x,double? y,double? w,double? h,int? page,bool? fit,bool? locked,bool? hidden,String? kind,String? label,int? argb})=>Piece(id:id??this.id,source:source??this.source,result:result??this.result,edit:edit??this.edit,x:x??this.x,y:y??this.y,w:w??this.w,h:h??this.h,page:page??this.page,fit:fit??this.fit,locked:locked??this.locked,hidden:hidden??this.hidden,kind:kind??this.kind,label:label??this.label,argb:argb??this.argb);')
+s=replace(s,"'page':page,'fit':fit};","'page':page,'fit':fit,'locked':locked,'hidden':hidden,'kind':kind,'label':label,'argb':argb};")
+s=replace(s,"page:j['page'] as int,fit:j['fit'] as bool);","page:j['page'] as int,fit:j['fit'] as bool,locked:j['locked'] as bool? ?? false,hidden:j['hidden'] as bool? ?? false,kind:j['kind'] as String? ?? 'image',label:j['label'] as String? ?? '',argb:j['argb'] as int? ?? 0xff222222);")
+s=replace(s,'  bool get fits => paper.valid && pageCount<=500 && layout.every','  bool get fits => paper.valid && pageCount<=500 && pieces.every((a)=>const [\'image\',\'text\',\'rectangle\',\'ellipse\',\'line\',\'stamp\'].contains(a.kind)&&a.label.length<=500&&a.argb>=0&&a.argb<=0xffffffff) && layout.every')
+s=replace(s,'  bool get advancedIdentity=>','''  EditSpec toneFrom(EditSpec other)=>copy(brightness:other.brightness,contrast:other.contrast,sharpness:other.sharpness,denoise:other.denoise,gray:other.gray,mono:other.mono,shadow:other.shadow,exposure:other.exposure,saturation:other.saturation,warmth:other.warmth,highlights:other.highlights,shadows:other.shadows,gamma:other.gamma);
+  bool get advancedIdentity=>''')
+write('lib/model.dart',s)
+s=(root/'lib/backup.dart').read_text()
+s=replace(s,'Piece(id:newId(),source:map[a.source]!,result:map[a.result]!,edit:a.edit,x:a.x,y:a.y,w:a.w,h:a.h,page:a.page,fit:a.fit)','a.copy(id:newId(),source:map[a.source]!,result:map[a.result]!)')
+write('lib/backup.dart',s)
+s=(root/'lib/export.dart').read_text()
+s=replace(s,'for(final a in project.layout){','for(final a in project.layout.where((a)=>!a.piece.hidden)){')
+s=replace(s,'final placements=project.layout;','final placements=project.layout.where((a)=>!a.piece.hidden).toList();')
+s=replace(s,'final image=images[key]??pw.MemoryImage(await compute(preparePrint,PrintRequest(await vault.image(a.piece.result),a.w,a.h,a.piece.fit)));','final image=images[key]??pw.MemoryImage(a.piece.kind==\'image\'?await compute(preparePrint,PrintRequest(await vault.image(a.piece.result),a.w,a.h,a.piece.fit)):await vault.image(a.piece.result));')
+s=replace(s,'child:pw.Image(image,fit:pw.BoxFit.fill)','child:pw.Image(image,fit:a.piece.kind==\'image\'?pw.BoxFit.fill:pw.BoxFit.contain)')
+s=replace(s,'if(p.guides){','if(p.guides&&a.piece.kind==\'image\'){')
+write('lib/export.dart',s)
+write('lib/overlays.dart','''import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+const overlayKinds={'text':'نص','rectangle':'مستطيل','ellipse':'دائرة / بيضاوي','line':'خط','stamp':'ختم نصي'};
+String layerName(String kind,String label)=>kind=='image'?'مستمسك':(label.isEmpty?overlayKinds[kind]??kind:label);
+
+class OverlayValue {
+  final String kind,label;
+  final int argb;
+  const OverlayValue(this.kind,this.label,this.argb);
+}
+Future<OverlayValue?> chooseOverlay(BuildContext context,{OverlayValue? initial})async{
+  var kind=initial?.kind??'text',argb=initial?.argb??0xff222222;
+  final controller=TextEditingController(text:initial?.label??'');
+  final result=await showDialog<OverlayValue>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
+    final hasText=kind=='text'||kind=='stamp';
+    return AlertDialog(title:Text(initial==null?'إضافة طبقة':'تحرير الطبقة'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      DropdownButtonFormField<String>(initialValue:kind,decoration:const InputDecoration(labelText:'نوع الطبقة'),items:overlayKinds.entries.map((e)=>DropdownMenuItem(value:e.key,child:Text(e.value))).toList(),onChanged:initial!=null?null:(v)=>update(()=>kind=v!)),
+      if(hasText)TextField(controller:controller,maxLength:300,maxLines:3,onChanged:(_)=>update((){}),decoration:const InputDecoration(labelText:'النص')),
+      const SizedBox(height:12),const Text('لون الطبقة'),
+      Wrap(spacing:8,runSpacing:8,children:[for(final c in const [0xff222222,0xff195d49,0xff244e99,0xffba3333,0xff896b36,0xff7c49a4])
+        ChoiceChip(label:Icon(argb==c?Icons.check:Icons.circle,color:Color(c)),selected:argb==c,onSelected:(_)=>update(()=>argb=c))])
+    ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:hasText&&controller.text.trim().isEmpty?null:()=>Navigator.pop(ctx,OverlayValue(kind,hasText?controller.text.trim():'',argb)),child:const Text('اعتماد'))]);
+  }));
+  controller.dispose();return result;
+}
+Future<Uint8List> renderOverlay(OverlayValue value)async{
+  const width=1200;
+  final height=value.kind=='line'?150:value.kind=='text'?420:720;
+  final recorder=ui.PictureRecorder(),canvas=Canvas(recorder);
+  final color=Color(value.argb);
+  final pen=Paint()..color=color..strokeWidth=14..style=PaintingStyle.stroke;
+  final rect=Rect.fromLTWH(28,28,width-56,height-56);
+  switch(value.kind){
+    case 'rectangle':canvas.drawRect(rect,pen);break;
+    case 'ellipse':canvas.drawOval(rect,pen);break;
+    case 'line':canvas.drawLine(Offset(20,height/2),Offset(width-20,height/2),pen);break;
+    case 'stamp':canvas.drawOval(rect,pen);break;
+  }
+  if(value.kind=='text'||value.kind=='stamp'){
+    var size=value.kind=='stamp'?100.0:120.0;
+    final maxWidth=value.kind=='stamp'?width*.72:width-80.0,maxHeight=height*.68;
+    final painter=TextPainter(textDirection:TextDirection.rtl,textAlign:TextAlign.center);
+    while(true){
+      painter.text=TextSpan(text:value.label,style:TextStyle(color:color,fontSize:size,fontWeight:value.kind=='stamp'?FontWeight.bold:FontWeight.w500));
+      painter.layout(maxWidth:maxWidth);
+      if(painter.height<=maxHeight||size<=16)break;
+      size*=.82;
+    }
+    painter.paint(canvas,Offset((width-painter.width)/2,(height-painter.height)/2));
+    painter.dispose();
+  }
+  final picture=recorder.endRecording();
+  try{
+    final image=await picture.toImage(width,height);
+    try{final data=await image.toByteData(format:ui.ImageByteFormat.png);if(data==null)throw StateError('تعذر رسم الطبقة');return data.buffer.asUint8List(data.offsetInBytes,data.lengthInBytes);}
+    finally{image.dispose();}
+  }finally{picture.dispose();}
+}
+''')
+s=(root/'lib/main.dart').read_text()
+s=replace(s,"import 'model.dart';","import 'model.dart';\nimport 'overlays.dart';\nimport 'pdf_tools.dart';")
+s=replace(s,"  String archiveQuery='';","  String archiveQuery='';\n  bool batchCancel=false;\n  int batchDone=0,batchTotal=0;")
+s=replace(s,'async{final bytes=await v.image(a.source);EditSpec spec=removeShadow','async{if(a.locked){toast(\'الطبقة مقفلة\');return;}if(a.kind!=\'image\'){if(rotate==null)await editOverlay(a);else toast(\'اضبط الطبقة من خصائصها\');return;}final bytes=await v.image(a.source);EditSpec spec=removeShadow')
+s=line(s,'  Future<void> replace(Piece a)', '''  Future<void> replace(Piece a)async{
+    final old=p.pieces.firstWhere((b)=>b.id==a.id);
+    if(old.locked&&(a.source!=old.source||a.result!=old.result||a.x!=old.x||a.y!=old.y||a.w!=old.w||a.h!=old.h||a.page!=old.page||a.fit!=old.fit)){toast('افتح قفل الطبقة أولاً');return;}
+    await commit(p.copy(pieces:p.pieces.map((b)=>b.id==a.id?a:b).toList()));
+  }
+  Future<void> deletePiece(Piece a)async{if(a.locked){toast('افتح قفل الطبقة أولاً');return;}await commit(p.copy(pieces:p.pieces.where((b)=>b.id!=a.id).toList()));}
+  Future<void> addOverlay()async{
+    final value=await chooseOverlay(context);if(value==null||!mounted)return;
+    if(!p.paper.free){
+      if(!await confirm('تفعيل التوزيع الحر لإضافة الطبقات؟'))return;
+      await changePaper(p.paper.copy(free:true,fullPage:false));
+    }
+    if(!mounted)return;
+    final bytes=await renderOverlay(value),id=await v.putImage(bytes);
+    try{
+      final paper=p.paper,w=math.min(80.0,(paper.w-2*paper.margin)/paper.scaleX),h=math.min(value.kind=='line'?10.0:value.kind=='text'?28.0:48.0,(paper.h-2*paper.margin)/paper.scaleY);
+      final a=Piece(id:newId(),source:id,result:id,kind:value.kind,label:value.label,argb:value.argb,x:paper.margin,y:paper.margin,w:w,h:h,page:page);
+      await commit(p.copy(pieces:[...p.pieces,a]));if(mounted)setState(()=>selected=a.id);
+    }catch(_){try{await v.removeImage(id);}catch(_){}rethrow;}
+  }
+  Future<void> editOverlay(Piece a)async{
+    if(a.locked){toast('افتح قفل الطبقة أولاً');return;}
+    final value=await chooseOverlay(context,initial:OverlayValue(a.kind,a.label,a.argb));if(value==null||!mounted)return;
+    final id=await v.putImage(await renderOverlay(value));
+    try{await replace(a.copy(source:id,result:id,label:value.label,argb:value.argb));}
+    catch(_){try{await v.removeImage(id);}catch(_){}rethrow;}
+  }
+  Future<void> batchEdit()async{
+    final images=p.pieces.where((a)=>a.kind=='image'&&!a.locked).toList();
+    if(images.isEmpty){toast('لا توجد صور غير مقفلة للمعالجة');return;}
+    final chosen=images.map((a)=>a.id).toSet();
+    var preset='document',rotation=false;
+    final accepted=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
+      title:const Text('معالجة جماعية'),content:SizedBox(width:400,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        DropdownButtonFormField<String>(initialValue:preset,decoration:const InputDecoration(labelText:'إعداد المعالجة'),items:[for(final e in {'document':'مستند نظيف','receipt':'فاتورة باهتة','mono':'أبيض وأسود','whiteboard':'سبورة','photo':'ألوان أصلية',if(item!=null&&item!.kind=='image')'selected':'نسخ إعدادات الصورة المحددة'}.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(v)=>update(()=>preset=v!)),
+        SwitchListTile(title:const Text('تدوير ٩٠°'),value:rotation,onChanged:(v)=>update(()=>rotation=v)),
+        CheckboxListTile(title:const Text('تحديد الكل'),value:chosen.length==images.length,onChanged:(v)=>update((){chosen.clear();if(v==true)chosen.addAll(images.map((a)=>a.id));})),
+        for(final a in images)CheckboxListTile(title:Text('مستمسك ${p.pieces.indexOf(a)+1}'),value:chosen.contains(a.id),onChanged:(v)=>update((){if(v==true){chosen.add(a.id);}else{chosen.remove(a.id);}}))
+      ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('إلغاء')),FilledButton(onPressed:chosen.isEmpty?null:()=>Navigator.pop(ctx,true),child:const Text('تطبيق'))])));
+    if(accepted!=true||!mounted)return;
+    final tone=preset=='selected'?item!.edit:scanModeEdit(ScanMode.values.firstWhere((m)=>m.name==preset));
+    final staged=<String>[],updated=<Piece>[];
+    setState((){batchCancel=false;batchDone=0;batchTotal=chosen.length;});
+    var committed=false;
+    try{
+      for(final a in p.pieces){
+        if(batchCancel||!mounted)return;
+        if(!chosen.contains(a.id)){updated.add(a);continue;}
+        var spec=a.edit.toneFrom(tone);
+        if(rotation)spec=spec.copy(angle:(spec.angle+90)%360);
+        final bytes=await compute(processImage,ProcessRequest(await v.image(a.source),spec));
+        if(batchCancel||!mounted)return;
+        final id=await v.putImage(bytes);staged.add(id);updated.add(a.copy(result:id,edit:spec));
+        if(mounted)setState(()=>batchDone++);
+      }
+      if(batchCancel||!mounted)return;
+      await commit(p.copy(pieces:updated));committed=true;toast('تمت معالجة ${chosen.length} صورة');
+    }finally{
+      if(!committed){for(final id in staged){try{await v.removeImage(id);}catch(_){}}}
+      if(mounted)setState((){batchTotal=0;batchDone=0;batchCancel=false;});
+    }
+  }''')
+# The outer source is a Python string, so remove the JS-protective escape in Dart interpolations.
+s=replace(s,'a.copy(id:newId()),page','a.copy(id:newId(),locked:false,hidden:false),page')
+s=replace(s,'if(i<0||j<0)return;final a=list[i];','if(i<0||j<0)return;if(list[i].locked||list[j].locked){toast(\'الطبقة مقفلة\');return;}final a=list[i];')
+s=replace(s,'Future<void> layer(Piece a,bool front)async{final list','Future<void> layer(Piece a,bool front)async{if(a.locked){toast(\'افتح قفل الطبقة أولاً\');return;}final list')
+# Replace the deletion callbacks only, leaving bulk delete explicitly confirmed.
+s=replace(s,"action('حذف',Icons.delete_outline,()=>run(()=>commit(p.copy(pieces:p.pieces.where((b)=>b.id!=a.id).toList()))))","action('حذف',Icons.delete_outline,()=>run(()=>deletePiece(a)))")
+s=replace(s,"WorkButton('حذف',Icons.delete_outline,work(()=>commit(p.copy(pieces:p.pieces.where((b)=>b.id!=a.id).toList()))),danger:true)","WorkButton('حذف',Icons.delete_outline,work(()=>deletePiece(a)),danger:true)")
+s=replace(s,'visibleLayout.where((a)=>a.page==page)','visibleLayout.where((a)=>a.page==page&&!a.piece.hidden)')
+s=replace(s,'current.layout.where((a)=>a.page==0)','current.layout.where((a)=>a.page==0&&!a.piece.hidden)')
+s=replace(s,"('paste','لصق من الحافظة',Icons.content_paste)","('paste','لصق من الحافظة',Icons.content_paste),('overlay','إضافة نص أو شكل أو ختم',Icons.layers_outlined)")
+s=replace(s,"case 'paste':await paste();break;","case 'paste':await paste();break;case 'overlay':await addOverlay();break;")
+s=line(s,'  Future<void> layersMenu()', '''  Future<void> layersMenu()async{
+    if(p.pieces.isEmpty){await addOverlay();return;}
+    final id=await showModalBottomSheet<String>(context:context,showDragHandle:true,isScrollControlled:true,builder:(c)=>SafeArea(child:FractionallySizedBox(heightFactor:.75,child:ListView(children:[
+      const Padding(padding:EdgeInsets.all(16),child:Text('الطبقات — اختر المستمسك')),
+      ListTile(leading:const Icon(Icons.add),title:const Text('إضافة نص أو شكل أو ختم'),onTap:()=>Navigator.pop(c,'__add__')),
+      for(final a in p.pieces.reversed)ListTile(leading:Icon(a.hidden?Icons.visibility_off_outlined:Icons.layers_outlined),title:Text(a.kind=='image'?'مستمسك '+(p.pieces.indexOf(a)+1).toString():layerName(a.kind,a.label)),subtitle:Text(a.locked?'مقفلة':'صفحة '+(p.layout.firstWhere((x)=>x.piece.id==a.id).page+1).toString()),selected:selected==a.id,onTap:()=>Navigator.pop(c,a.id))
+    ]))));
+    if(id==null||!mounted)return;if(id=='__add__'){await addOverlay();return;}
+    setState((){selected=id;page=p.layout.firstWhere((a)=>a.piece.id==id).page;});
+    final a=item!;
+    final action=await showModalBottomSheet<String>(context:context,showDragHandle:true,builder:(c)=>SafeArea(child:Wrap(children:[
+      ListTile(leading:Icon(a.locked?Icons.lock_open:Icons.lock_outline),title:Text(a.locked?'فتح القفل':'قفل الطبقة'),onTap:()=>Navigator.pop(c,'lock')),
+      ListTile(leading:Icon(a.hidden?Icons.visibility:Icons.visibility_off),title:Text(a.hidden?'إظهار الطبقة':'إخفاء الطبقة'),onTap:()=>Navigator.pop(c,'visibility')),
+      if(!a.locked&&a.kind!='image')ListTile(leading:const Icon(Icons.edit),title:const Text('تحرير النص أو الشكل'),onTap:()=>Navigator.pop(c,'edit')),
+      if(!a.locked&&p.paper.free)...[
+        ListTile(leading:const Icon(Icons.flip_to_front),title:const Text('إحضار إلى الأمام'),onTap:()=>Navigator.pop(c,'front')),
+        ListTile(leading:const Icon(Icons.flip_to_back),title:const Text('إرسال إلى الخلف'),onTap:()=>Navigator.pop(c,'back')),
+        ListTile(leading:const Icon(Icons.open_with),title:const Text('الموضع والحجم'),onTap:()=>Navigator.pop(c,'position'))],
+      ListTile(leading:const Icon(Icons.copy),title:const Text('تكرار الطبقة'),onTap:()=>Navigator.pop(c,'copy')),
+    ])));
+    if(action==null||!mounted)return;
+    switch(action){case 'lock':await replace(a.copy(locked:!a.locked));break;case 'visibility':await replace(a.copy(hidden:!a.hidden));break;case 'edit':await editOverlay(a);break;case 'front':await layer(a,true);break;case 'back':await layer(a,false);break;case 'position':await placeDialog(a);break;case 'copy':await duplicate(a);break;}
+  }''')
+s=replace(s,"const Text('معالجة كل مستمسك على حدة',style:TextStyle(fontSize:15)),","const Text('معالجة كل مستمسك على حدة',style:TextStyle(fontSize:15)),\n      const SizedBox(height:10),panel(title:'المعالجة الجماعية',icon:Icons.auto_fix_high,color:const Color(0xff287d89),subtitle:'تطبيق إعدادات موحدة على صور مختارة',onTap:()=>run(batchEdit)),\n      if(batchTotal>0)...[LinearProgressIndicator(value:batchDone/batchTotal),Text(batchDone.toString()+' / '+batchTotal.toString()),OutlinedButton(onPressed:batchCancel?null:()=>setState(()=>batchCancel=true),child:const Text('إلغاء المعالجة'))],")
+s=replace(s,"const SizedBox(height:6),Text('مستمسك '+(i+1).toString()","const SizedBox(height:6),Text(a.kind=='image'?'مستمسك '+(i+1).toString():layerName(a.kind,a.label)")
+s=replace(s,"const SectionTitle('معاينة الطباعة'),Card(","const SectionTitle('معاينة الطباعة'),panel(title:'أدوات PDF والطباعة المتقدمة',icon:Icons.picture_as_pdf_outlined,color:const Color(0xff287d89),subtitle:'دمج، استخراج، ترتيب، ضغط، كتيب وملصق',onTap:()=>Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>const PdfTools()))),Card(")
+write('lib/main.dart',s)
+# Keep only one before/after control in the adjustment toolbar.
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,"if(widget.adjustOnly)OutlinedButton.icon(onPressed:busy||preview==null?null:()=>setState(()=>showPreview=!showPreview),icon:const Icon(Icons.compare),label:Text(showPreview?'عرض الأصل':'عرض النتيجة'))","")
+write('lib/editor.dart',s)
+
+
+write('lib/pdf_tools.dart','''import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:image/image.dart' as im;
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
+
+class PdfPageEntry {
+  final Uint8List bytes;
+  final double width,height;
+  final int turns;
+  final String title;
+  const PdfPageEntry(this.bytes,this.width,this.height,this.title,{this.turns=0});
+  PdfPageEntry rotate()=>PdfPageEntry(bytes,width,height,title,turns:(turns+1)%4);
+}
+List<int> bookletOrder(int count){
+  if(count<1)return [];
+  final n=((count+3)~/4)*4;
+  final out=<int>[];
+  for(var i=0;i<n~/4;i++){
+    out.addAll([n-1-i*2,i*2,i*2+1,n-2-i*2]);
+  }
+  return out.map((i)=>i<count?i:-1).toList();
+}
+typedef RasterRequest=({Uint8List bytes,int turns,int quality});
+Uint8List rasterJpeg(RasterRequest request){
+  final raw=im.decodeImage(request.bytes);if(raw==null)throw const FormatException('صورة غير صالحة');
+  var image=im.bakeOrientation(raw);
+  if(request.turns!=0)image=im.copyRotate(image,angle:90*request.turns);
+  final flat=im.Image(width:image.width,height:image.height,numChannels:3);im.fill(flat,color:im.ColorRgb8(255,255,255));im.compositeImage(flat,image);
+  return im.encodeJpg(flat,quality:request.quality);
+}
+typedef TileRequest=({Uint8List bytes,int tiles,int quality});
+List<Uint8List> posterTiles(TileRequest r){
+  final src=im.decodeImage(r.bytes);if(src==null)throw const FormatException('صورة غير صالحة');
+  if(src.width<r.tiles||src.height<r.tiles)throw const FormatException('الصورة صغيرة');
+  final out=<Uint8List>[];
+  for(var y=0;y<r.tiles;y++){for(var x=0;x<r.tiles;x++){
+    final x0=x*src.width~/r.tiles,x1=(x+1)*src.width~/r.tiles,y0=y*src.height~/r.tiles,y1=(y+1)*src.height~/r.tiles;
+    out.add(im.encodeJpg(im.copyCrop(src,x:x0,y:y0,width:x1-x0,height:y1-y0),quality:r.quality));
+  }}
+  return out;
+}
+class PdfTools extends StatefulWidget{
+  const PdfTools({super.key});
+  @override State<PdfTools> createState()=>_PdfToolsState();
+}
+class _PdfToolsState extends State<PdfTools>{
+  final pages=<PdfPageEntry>[];
+  final selected=<PdfPageEntry>{};
+  final watermark=TextEditingController();
+  bool busy=false,numbers=false,booklet=false;
+  int dpi=180,quality=85,tiles=1;
+  String? error;
+  @override void dispose(){watermark.dispose();super.dispose();}
+  Future<void> run(Future<void> Function() work)async{
+    if(busy)return;setState((){busy=true;error=null;});
+    try{await work();}catch(e){if(mounted)setState(()=>error='تعذر إتمام العملية: '+e.toString());}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  void addPage(PdfPageEntry p){
+    if(pages.length>=100||pages.fold<int>(0,(n,a)=>n+a.bytes.length)+p.bytes.length>64*1024*1024)throw StateError('الحد الأقصى ١٠٠ صفحة أو ٦٤ ميغابايت في الجلسة');
+    if(mounted)setState((){pages.add(p);selected.add(p);});
+  }
+  Future<void> import()async{
+    final files=await FilePicker.platform.pickFiles(allowMultiple:true,type:FileType.custom,allowedExtensions:['pdf','jpg','jpeg','png','webp'],withData:false);
+    if(files==null)return;
+    for(final f in files.files){
+      if(!mounted)return;
+      if(f.path==null||f.size>45*1024*1024)throw StateError('الملف كبير أو غير قابل للقراءة: '+f.name);
+      final bytes=await File(f.path!).readAsBytes();
+      if(f.extension?.toLowerCase()=='pdf'){
+        var i=0;
+        await for(final raster in Printing.raster(bytes,dpi:dpi.toDouble())){
+          if(!mounted)return;
+          final jpeg=await compute(rasterJpeg,(bytes:await raster.toPng(),turns:0,quality:92));
+          addPage(PdfPageEntry(jpeg,raster.width*72/dpi,raster.height*72/dpi,f.name+' · '+(++i).toString()));
+        }
+      }else{
+        final jpeg=await compute(rasterJpeg,(bytes:bytes,turns:0,quality:92));
+        addPage(PdfPageEntry(jpeg,PdfPageFormat.a4.width,PdfPageFormat.a4.height,f.name));
+      }
+    }
+  }
+  void move(int index,int delta){
+    final to=index+delta;if(to<0||to>=pages.length)return;
+    setState((){final p=pages.removeAt(index);pages.insert(to,p);});
+  }
+  void rotate(int index){
+    setState((){final old=pages[index],p=old.rotate();pages[index]=p;if(selected.remove(old))selected.add(p);});
+  }
+  Future<Uint8List?> watermarkBytes()async{
+    final text=watermark.text.trim();if(text.isEmpty)return null;
+    final recorder=ui.PictureRecorder(),canvas=Canvas(recorder);
+    final painter=TextPainter(text:TextSpan(text:text,style:const TextStyle(color:Color(0x55777777),fontSize:64,fontWeight:FontWeight.bold)),textDirection:TextDirection.rtl,textAlign:TextAlign.center);
+    painter.layout(maxWidth:950);painter.paint(canvas,Offset((1000-painter.width)/2,(200-painter.height)/2));painter.dispose();
+    final picture=recorder.endRecording();
+    try{final image=await picture.toImage(1000,200);try{final data=await image.toByteData(format:ui.ImageByteFormat.png);return data?.buffer.asUint8List(data.offsetInBytes,data.lengthInBytes);}finally{image.dispose();}}
+    finally{picture.dispose();}
+  }
+  Future<Uint8List> document()async{
+    final list=pages.where(selected.contains).toList();if(list.isEmpty)throw StateError('حدد صفحة واحدة على الأقل');
+    if(tiles>1&&list.length!=1)throw StateError('اختر صفحة واحدة لتقسيم الملصق');
+    final mark=await watermarkBytes(),doc=pw.Document(compress:true);
+    final watermarkImage=mark==null?null:pw.MemoryImage(mark);
+    final raster=<Uint8List>[];
+    for(final p in list){raster.add(await compute(rasterJpeg,(bytes:p.bytes,turns:p.turns,quality:quality)));}
+    var page=0;
+    void add(PdfPageFormat format,pw.Widget content){
+      final n=++page;
+      doc.addPage(pw.Page(pageFormat:format,margin:pw.EdgeInsets.zero,build:(_)=>pw.Stack(children:[
+        pw.Positioned(left:0,top:0,child:pw.SizedBox(width:format.width,height:format.height,child:content)),
+        if(watermarkImage!=null)pw.Positioned(left:format.width*.1,top:format.height*.43,child:pw.SizedBox(width:format.width*.8,height:format.height*.14,child:pw.Image(watermarkImage,fit:pw.BoxFit.contain))),
+        if(numbers)pw.Positioned(left:format.width*.45,bottom:9,child:pw.Container(color:PdfColors.white,padding:const pw.EdgeInsets.all(3),child:pw.Text(n.toString(),style:const pw.TextStyle(fontSize:10))))
+      ])));
+    }
+    pw.Widget image(int index)=>index<0?pw.SizedBox():pw.Image(pw.MemoryImage(raster[index]),fit:pw.BoxFit.contain);
+    if(booklet){
+      final order=bookletOrder(list.length);
+      for(var i=0;i<order.length;i+=2){
+        final left=order[i],right=order[i+1];
+        add(PdfPageFormat.a4.landscape,pw.Row(children:[pw.Expanded(child:image(left)),pw.Expanded(child:image(right))]));
+      }
+    }else if(tiles>1){
+      for(final bytes in await compute(posterTiles,(bytes:raster.first,tiles:tiles,quality:quality))){
+        add(PdfPageFormat.a4,pw.Image(pw.MemoryImage(bytes),fit:pw.BoxFit.contain));
+      }
+    }else{
+      for(var i=0;i<list.length;i++){final p=list[i],rotated=p.turns.isOdd;
+        add(PdfPageFormat(rotated?p.height:p.width,rotated?p.width:p.height),image(i));
+      }
+    }
+    return doc.save();
+  }
+  Future<void> output(String action)async{
+    final data=await document();
+    if(action=='print'){await Printing.layoutPdf(name:'Taba-PDF',onLayout:(_)=>data,dynamicLayout:false);}
+    else if(action=='share'){await Printing.sharePdf(bytes:data,filename:'Taba-PDF.pdf');}
+    else{final path=await FilePicker.platform.saveFile(dialogTitle:'حفظ الصفحات المحددة',fileName:'Taba-PDF.pdf',type:FileType.custom,allowedExtensions:['pdf'],bytes:data);if(path!=null&&mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم حفظ PDF')));}
+  }
+  Future<void> saveImage()async{
+    if(selected.length!=1)throw StateError('حدد صفحة واحدة لتصديرها صورة');
+    final p=selected.first,bytes=await compute(rasterJpeg,(bytes:p.bytes,turns:p.turns,quality:quality));
+    await FilePicker.platform.saveFile(dialogTitle:'حفظ الصورة',fileName:'Taba-page.jpg',type:FileType.custom,allowedExtensions:['jpg'],bytes:bytes);
+  }
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('أدوات PDF')),body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
+    if(busy)const LinearProgressIndicator(),
+    if(error!=null)Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+    const Text('أدوات مخصصة للمستندات المصورة. يعاد تصيير صفحات PDF إلى صور، لذلك لا تحتفظ بالنص القابل للتحديد أو الروابط أو التوقيعات الرقمية.'),
+    const SizedBox(height:12),
+    DropdownButtonFormField<int>(initialValue:dpi,decoration:const InputDecoration(labelText:'دقة الاستيراد DPI'),items:[for(final n in [120,180,240,300])DropdownMenuItem(value:n,child:Text(n.toString()))],onChanged:busy?null:(v)=>setState(()=>dpi=v!)),
+    const SizedBox(height:8),FilledButton.icon(onPressed:busy?null:()=>run(import),icon:const Icon(Icons.add),label:const Text('إضافة ملفات PDF أو صور')),
+    CheckboxListTile(title:Text('تحديد كل الصفحات · '+selected.length.toString()+' / '+pages.length.toString()),value:pages.isNotEmpty&&selected.length==pages.length,onChanged:busy||pages.isEmpty?null:(v)=>setState((){selected.clear();if(v==true)selected.addAll(pages);})),
+    for(var i=0;i<pages.length;i++)Card(child:Column(children:[
+      CheckboxListTile(value:selected.contains(pages[i]),onChanged:busy?null:(v)=>setState((){if(v==true){selected.add(pages[i]);}else{selected.remove(pages[i]);}}),title:Text('صفحة '+(i+1).toString()),subtitle:Text(pages[i].title,maxLines:1,overflow:TextOverflow.ellipsis),secondary:SizedBox(width:48,height:58,child:RotatedBox(quarterTurns:pages[i].turns,child:Image.memory(pages[i].bytes,cacheWidth:160,fit:BoxFit.contain)))),
+      Row(mainAxisAlignment:MainAxisAlignment.spaceEvenly,children:[
+        IconButton(tooltip:'نقل للأعلى',onPressed:busy||i==0?null:()=>move(i,-1),icon:const Icon(Icons.arrow_upward)),
+        IconButton(tooltip:'نقل للأسفل',onPressed:busy||i==pages.length-1?null:()=>move(i,1),icon:const Icon(Icons.arrow_downward)),
+        IconButton(tooltip:'تدوير',onPressed:busy?null:()=>rotate(i),icon:const Icon(Icons.rotate_right)),
+        IconButton(tooltip:'حذف الصفحة',onPressed:busy?null:()=>setState(()=>selected.remove(pages.removeAt(i))),icon:const Icon(Icons.delete_outline))
+      ])
+    ])),
+    Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('جودة الضغط: '+quality.toString()+'%',style:Theme.of(context).textTheme.titleMedium),
+      Slider(value:quality.toDouble(),min:35,max:95,divisions:12,onChanged:busy?null:(v)=>setState(()=>quality=v.round())),
+      SwitchListTile(title:const Text('ترقيم الصفحات'),value:numbers,onChanged:busy?null:(v)=>setState(()=>numbers=v)),
+      TextField(controller:watermark,maxLength:60,enabled:!busy,decoration:const InputDecoration(labelText:'علامة مائية اختيارية')),
+      SwitchListTile(title:const Text('توزيع كتيب A4'),subtitle:const Text('اطبع على الوجهين مع قلب الحافة القصيرة حسب إعدادات الطابعة'),value:booklet,onChanged:busy?null:(v)=>setState((){booklet=v;if(v)tiles=1;})),
+      DropdownButtonFormField<int>(initialValue:tiles,decoration:const InputDecoration(labelText:'تقسيم الملصق'),items:const [DropdownMenuItem(value:1,child:Text('دون تقسيم')),DropdownMenuItem(value:2,child:Text('٢ × ٢')),DropdownMenuItem(value:3,child:Text('٣ × ٣'))],onChanged:busy||booklet?null:(v)=>setState(()=>tiles=v!))
+    ]))),
+    const SizedBox(height:10),FilledButton.icon(onPressed:busy||selected.isEmpty?null:()=>run(()=>output('save')),icon:const Icon(Icons.save_outlined),label:const Text('حفظ PDF للصفحات المحددة')),
+    OutlinedButton.icon(onPressed:busy||selected.isEmpty?null:()=>run(()=>output('print')),icon:const Icon(Icons.print_outlined),label:const Text('طباعة')),
+    OutlinedButton.icon(onPressed:busy||selected.isEmpty?null:()=>run(()=>output('share')),icon:const Icon(Icons.share_outlined),label:const Text('مشاركة PDF')),
+    OutlinedButton.icon(onPressed:busy||selected.length!=1?null:()=>run(saveImage),icon:const Icon(Icons.image_outlined),label:const Text('استخراج الصفحة بصيغة JPG')),
+  ])));
+}
+''')
+write('test/studio_layers_pdf_test.dart','''import 'package:flutter_test/flutter_test.dart';
+import 'package:taba/model.dart';
+import 'package:taba/pdf_tools.dart';
+void main(){
+  test('Layer metadata round trips, older projects stay visible and unlocked',(){
+    const layer=Piece(id:'x',source:'s',result:'r',kind:'text',label:'نص',locked:true,hidden:true,argb:0xff195d49);
+    final restored=Piece.fromJson(layer.toJson());
+    expect(restored.toJson(),layer.toJson());
+    final old=layer.toJson()..remove('kind')..remove('label')..remove('locked')..remove('hidden')..remove('argb');
+    expect(Piece.fromJson(old).kind,'image');expect(Piece.fromJson(old).hidden,isFalse);
+    expect(layer.copy(source:'new',locked:false).source,'new');
+  });
+  test('Batch tone does not override crop, rotation or curvature',(){
+    const original=EditSpec(angle:90,curvature:.4);
+    final tone=original.toneFrom(const EditSpec(exposure:1,shadow:true));
+    expect(tone.angle,90);expect(tone.curvature,.4);expect(tone.exposure,1);expect(tone.shadow,isTrue);
+  });
+  test('Booklet ordering pads to four and keeps each page exactly once',(){
+    expect(bookletOrder(4),[3,0,1,2]);
+    expect(bookletOrder(5),[-1,0,1,-1,-1,2,3,4]);
+    expect(bookletOrder(0),isEmpty);
+  });
+}
+''')
