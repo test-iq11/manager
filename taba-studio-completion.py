@@ -629,3 +629,149 @@ write('lib/main.dart',s)
 s=(root/'lib/design.dart').read_text()
 s=replace(s,"Row(children:[Container(width:42,height:42,decoration:BoxDecoration(color:color,borderRadius:BorderRadius.circular(13)),child:Icon(icon,color:Colors.white,size:24)),const Spacer(),Icon(Icons.chevron_left,color:s.onSurfaceVariant,size:18)]),const Spacer(),Text(title,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:14,fontWeight:FontWeight.w600,height:1.35))","LayoutBuilder(builder:(ctx,c)=>Row(children:[Container(width:c.maxWidth<62?34:42,height:42,decoration:BoxDecoration(color:color,borderRadius:BorderRadius.circular(13)),child:Icon(icon,color:Colors.white,size:24)),if(c.maxWidth>=62)...[const Spacer(),Icon(Icons.chevron_left,color:s.onSurfaceVariant,size:18)]])),const SizedBox(height:4),Expanded(child:Align(alignment:AlignmentDirectional.bottomStart,child:Text(title,maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:14,fontWeight:FontWeight.w600,height:1.35))))")
 write('lib/design.dart',s)
+
+
+# Approved home and crop studio layouts (2026-12-03).
+s=(root/'lib/main.dart').read_text()
+s=replace(s,"Expanded(flex:3,child:Column(children:[bento('استيراد الصور'","Expanded(flex:3,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[bento('استيراد الصور'")
+s=replace(s,"work(importPhotos),height:84),const SizedBox(height:8)","work(importPhotos),height:84,wide:true),const SizedBox(height:8)")
+s=replace(s,"Expanded(flex:3,child:bento('تحسين الصور',Icons.image_outlined,const Color(0xff387fbd),()=>go(6),height:124,wide:true))","Expanded(flex:2,child:ToolCard(title:'تحسين الصور',icon:Icons.image_outlined,color:const Color(0xff387fbd),onTap:()=>go(6)))")
+# Allow a new image in the initial crop or when editing an individual image layer.
+s=replace(s,"adjustOnly:adjust)));if(r==null)return;spec=r.spec;out=r.bytes;","adjustOnly:adjust,allowPick:!adjust,normalizeLimit:qualityLimit)));if(r==null)return;spec=r.spec;out=r.bytes;replacement=r.replacementSource;")
+# Existing layer replacement must store the new original as well as the rendered output.
+s=replace(s,"Uint8List out;if(rotate!=null)","Uint8List out;Uint8List? replacement;if(rotate!=null)")
+s=replace(s,"final id=await v.putImage(out);try{await replace(a.copy(result:id,edit:spec));}catch(_){try{await v.removeImage(id);}catch(_){}rethrow;}","""final staged=<String>[];try{
+      final sourceId=replacement==null?a.source:await v.putImage(replacement);
+      if(replacement!=null)staged.add(sourceId);
+      final id=await v.putImage(out);staged.add(id);
+      await replace(a.copy(source:sourceId,result:id,edit:spec));
+    }catch(_){for(final id in staged){try{await v.removeImage(id);}catch(_){}}rethrow;}""")
+# Normalization is only required for a newly picked layer image, not ordinary edits.
+s=replace(s,"normalizeLimit:qualityLimit)));if(r==null)return;spec=r.spec;out=r.bytes;replacement=r.replacementSource;","replacementLimit:qualityLimit)));if(r==null)return;spec=r.spec;out=r.bytes;replacement=r.replacementSource;")
+write('lib/main.dart',s)
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,"import 'package:flutter/foundation.dart';","import 'package:flutter/foundation.dart';\nimport 'package:image_picker/image_picker.dart';")
+s=replace(s,"final Uint8List? normalizedSource;const CropResult(this.spec,this.bytes,this.another,{this.normalizedSource});","final Uint8List? normalizedSource,replacementSource;const CropResult(this.spec,this.bytes,this.another,{this.normalizedSource,this.replacementSource});")
+s=replace(s,"final int? normalizeLimit;","final int? normalizeLimit,replacementLimit;final bool allowPick;")
+s=replace(s,"this.normalizeLimit});","this.normalizeLimit,this.replacementLimit,this.allowPick=false});")
+s=replace(s,"List<double>? dragBase;Offset? dragOrigin;","""List<double>? dragBase;Offset? dragOrigin;
+  Uint8List? pickedSource;bool lensEnabled=true;Brightness? editorBrightness;
+  Uint8List get activeSource=>pickedSource??widget.source;
+  bool get canPick=>widget.previous.isEmpty&&(widget.normalizeLimit!=null||widget.allowPick);
+  void rememberSpec(){
+    undoStack.add(spec);if(undoStack.length>60)undoStack.removeAt(0);redoStack.clear();
+  }
+  void manual(){setState(()=>showPreview=false);}
+  void wholeImage(){
+    changeSpec(()=>spec=spec.copy(quad:List.of(fullQuad)));
+    manual();
+  }
+  void resetCrop(){
+    changeSpec(()=>spec=widget.adjustOnly?EditSpec(quad:List.of(widget.initial.quad)):const EditSpec());
+    setState(()=>viewTurns=0);
+    if(!widget.adjustOnly)manual();
+  }
+  Future<void> pickCropImage()async{
+    if(busy||!canPick)return;
+    setState(()=>busy=true);
+    try{
+      final file=await ImagePicker().pickImage(source:ImageSource.gallery);
+      if(file==null||!mounted)return;
+      final bytes=await file.readAsBytes();
+      if(bytes.length>45*1024*1024)throw StateError('الصورة أكبر من ٤٥ ميغابايت');
+      final data=await compute(thumbnail,bytes);
+      final codec=await ui.instantiateImageCodec(data);
+      final frame=await codec.getNextFrame();codec.dispose();
+      await live.cancelPendingAndDrain();
+      if(!mounted){frame.image.dispose();return;}
+      final old=image;
+      setState((){
+        pickedSource=bytes;normalized=null;thumb=data;image=frame.image;
+        spec=const EditSpec();preview=null;showPreview=false;viewTurns=0;
+        undoStack.clear();redoStack.clear();error=null;previewError=null;previewWorking=false;
+      });
+      old?.dispose();live.submit(spec);
+    }catch(e){if(mounted)setState(()=>error='تعذر فتح الصورة: $e');}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  Widget cropCard(String title,String subtitle,IconData icon,Color color,VoidCallback? action,{bool selected=false})=>Semantics(button:true,selected:selected,child:Material(
+    color:action==null?Color.alphaBlend(Colors.black38,color):color,
+    shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(17),side:BorderSide(color:selected?const Color(0xffb3e8d0):Colors.transparent,width:2)),
+    clipBehavior:Clip.antiAlias,child:InkWell(onTap:action,child:Padding(padding:const EdgeInsets.all(9),child:Column(
+      crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Icon(icon,color:Colors.white,size:25),const SizedBox(height:4),
+        Text(title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700,color:Colors.white)),
+        Expanded(child:Align(alignment:AlignmentDirectional.bottomStart,child:Text(subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:10,color:Colors.white70))))
+      ])))));
+  Widget cropTabs(BuildContext context)=>Padding(padding:const EdgeInsets.fromLTRB(12,4,12,4),child:Column(children:[
+    Row(children:[const Expanded(child:Text('معاينة المستند',style:TextStyle(fontWeight:FontWeight.bold))),Icon(Icons.circle,size:8,color:Theme.of(context).colorScheme.primary),const SizedBox(width:5),Text(previewWorking?'تحديث مباشر…':'معاينة مباشرة',style:const TextStyle(fontSize:11))]),
+    const SizedBox(height:4),
+    Row(children:[
+      Expanded(child:showPreview?OutlinedButton(onPressed:busy?null:manual,child:const Text('تعديل الحدود')):FilledButton(onPressed:busy?null:manual,child:const Text('تعديل الحدود'))),
+      const SizedBox(width:6),
+      Expanded(child:showPreview?FilledButton(onPressed:busy||thumb==null?null:()=>render(),child:const Text('عرض النتيجة')):OutlinedButton(onPressed:busy||thumb==null?null:()=>render(),child:const Text('عرض النتيجة')))
+    ])
+  ]));
+  Widget cropTools(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Row(children:[const Expanded(child:Text('أدوات القص',style:TextStyle(fontSize:19,fontWeight:FontWeight.bold))),if(!showPreview&&preview!=null)SizedBox(width:42,height:32,child:Image.memory(preview!,fit:BoxFit.contain,gaplessPlayback:true))]),
+    const SizedBox(height:8),
+    LayoutBuilder(builder:(context,c){
+      final columns=c.maxWidth<260?2:3;
+      final width=(c.maxWidth-8*(columns-1))/columns;
+      return Wrap(spacing:8,runSpacing:8,children:[
+        for(final card in [
+          cropCard('تحديد تلقائي','حدود المستند',Icons.document_scanner_outlined,const Color(0xff276c51),busy||image==null?null:(){manual();auto();}),
+          cropCard('تحديد يدوي','تحريك الزوايا',Icons.crop,const Color(0xff365f91),busy?null:manual,selected:!showPreview),
+          cropCard('الصورة كاملة','إلغاء حدود القص',Icons.crop_free,const Color(0xff70518d),busy?null:wholeImage),
+          cropCard('تدوير الصورة','٩٠ درجة',Icons.rotate_right,const Color(0xff946529),busy||image==null?null:()=>changeSpec(()=>spec=spec.copy(angle:(spec.angle+90)%360))),
+          cropCard('العدسة المكبرة',lensEnabled?'مفعّلة':'متوقفة',Icons.zoom_in,const Color(0xff287b79),busy?null:()=>setState(()=>lensEnabled=!lensEnabled),selected:lensEnabled),
+          cropCard('اختيار صورة',canPick?'من الجهاز':'متاحة عند بدء قص جديد',Icons.add_photo_alternate_outlined,const Color(0xff526483),busy||!canPick?null:pickCropImage)
+        ])SizedBox(width:width,height:96,child:card)
+      ]);
+    }),
+    const SizedBox(height:8),
+    Card(child:Padding(padding:const EdgeInsets.all(4),child:Row(children:[
+      for(final action in [
+        (title:'تراجع',icon:Icons.undo,enabled:undoStack.isNotEmpty,run:()=>travelHistory(true)),
+        (title:'إعادة',icon:Icons.redo,enabled:redoStack.isNotEmpty,run:()=>travelHistory(false)),
+        (title:'استعادة الأصل',icon:Icons.restart_alt,enabled:true,run:resetCrop)
+      ])Expanded(child:TextButton(onPressed:busy||!action.enabled?null:action.run,style:TextButton.styleFrom(padding:const EdgeInsets.symmetric(vertical:5,horizontal:2)),child:Column(mainAxisSize:MainAxisSize.min,children:[Icon(action.icon,size:18),Text(action.title,textAlign:TextAlign.center,maxLines:2,style:const TextStyle(fontSize:11))])))
+    ]))),
+    const SizedBox(height:8)
+  ]);
+""")
+s=replace(s,"final q=await compute(detectQuad,thumb??widget.source);if(mounted){setState(()=>spec=spec.copy(quad:q));","final q=await compute(detectQuad,thumb??activeSource);if(mounted){setState((){rememberSpec();spec=spec.copy(quad:q);});")
+s=replace(s,"if(finish&&widget.normalizeLimit!=null){normalized??=await compute(normalizeWithQuality,NormalizeRequest(widget.source,widget.normalizeLimit!));}","""final limit=widget.normalizeLimit??(pickedSource!=null?widget.replacementLimit:null);
+      if(finish&&limit!=null){normalized??=await compute(normalizeWithQuality,NormalizeRequest(activeSource,limit));}""")
+s=replace(s,"finish?(normalized??widget.source):thumb!","finish?(normalized??activeSource):thumb!")
+s=replace(s,"normalizedSource:normalized));","normalizedSource:normalized,replacementSource:pickedSource==null?null:(normalized??pickedSource)));")
+# Theme override is local to the crop screen, leaving the rest of the app unchanged.
+s=replace(s,"@override Widget build(BuildContext context){final img=image;return Scaffold(appBar:AppBar(title:Text(widget.adjustOnly?'استوديو تحسين الصور':'استوديو القص والتصحيح'),actions:[","""@override Widget build(BuildContext context){
+    if(editorBrightness==null)return buildEditor(context);
+    return Theme(data:tabaTheme(editorBrightness!),child:Builder(builder:buildEditor));
+  }
+  Widget buildEditor(BuildContext context){final img=image;return Scaffold(appBar:AppBar(title:Text(widget.adjustOnly?'استوديو تحسين الصور':'استوديو القص'),actions:[if(!widget.adjustOnly)IconButton(tooltip:'تبديل المظهر',onPressed:()=>setState(()=>editorBrightness=Theme.of(context).brightness==Brightness.dark?Brightness.light:Brightness.dark),icon:Icon(Theme.of(context).brightness==Brightness.dark?Icons.light_mode_outlined:Icons.dark_mode_outlined)),""")
+s=replace(s,"IconButton(tooltip:'استعادة الأصل',onPressed:busy?null:()=>changeSpec((){spec=widget.adjustOnly?EditSpec(quad:List.of(widget.initial.quad)):const EditSpec();showPreview=false;}),icon:const Icon(Icons.restart_alt))","if(widget.adjustOnly||largePreview)IconButton(tooltip:'استعادة الأصل',onPressed:busy?null:resetCrop,icon:const Icon(Icons.restart_alt))")
+s=replace(s,"Expanded(flex:largePreview?20:widget.adjustOnly?8:7,child:Container","if(!widget.adjustOnly)cropTabs(context),Expanded(flex:largePreview?20:widget.adjustOnly?8:7,child:Container")
+s=replace(s,"CropPainter(img,spec.quad,widget.previous,cursor)","CropPainter(img,spec.quad,widget.previous,lensEnabled?cursor:null)")
+a=s.index("    Padding(padding:const EdgeInsets.symmetric(horizontal:8),child:Wrap")
+b=s.index("    if(!largePreview)Expanded",a)
+# Keep the original enhancement-specific history and comparison controls.
+old=s[a:b]
+old=old[:old.index("if(!widget.adjustOnly)...[OutlinedButton.icon")]+"])),\n"
+s=s[:a]+"    if(widget.adjustOnly)"+old.lstrip()+s[b:]
+s=replace(s,"if(!largePreview)Expanded(flex:widget.adjustOnly?3:4,child:ListView(padding:const EdgeInsets.symmetric(horizontal:16),children:[Card(","""if(!widget.adjustOnly)Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text(showPreview?'نتيجة القص المباشرة':'اسحب الزوايا أو منتصف الحواف لضبط حدود المستند',textAlign:TextAlign.center,style:const TextStyle(fontSize:11))),
+    if(!largePreview)Expanded(flex:widget.adjustOnly?3:5,child:ListView(padding:const EdgeInsets.symmetric(horizontal:12),children:[if(!widget.adjustOnly)cropTools(context),if(!widget.adjustOnly)ExpansionTile(title:const Text('أدوات متقدمة'),leading:const Icon(Icons.tune),children:advancedTools(context))else ...advancedTools(context)])),
+    Padding(padding:const EdgeInsets.all(10),child:Row(children:[
+      if(!widget.adjustOnly)Expanded(child:OutlinedButton(onPressed:busy?null:()=>Navigator.pop(context),child:const Text('إلغاء'))),
+      if(!widget.adjustOnly)const SizedBox(width:8),
+      if(widget.multiple)Expanded(child:OutlinedButton(onPressed:busy||img==null?null:()=>render(finish:true,another:true),child:const Text('إضافة وقص آخر',textAlign:TextAlign.center))),
+      if(widget.multiple)const SizedBox(width:8),
+      Expanded(flex:2,child:FilledButton.icon(onPressed:busy||img==null?null:()=>render(finish:true),icon:const Icon(Icons.check),label:Text(widget.adjustOnly?'اعتماد':'اعتماد القص')))
+    ]))])));}
+  List<Widget> advancedTools(BuildContext context)=>[if(!widget.adjustOnly)OutlinedButton.icon(onPressed:busy||image==null?null:()=>setState((){viewTurns=(viewTurns+1)%4;showPreview=false;}),icon:const Icon(Icons.rotate_90_degrees_cw),label:const Text('تدوير المصدر للعرض')),Card(""")
+s=replace(s,"    ])))])),Padding(padding:const EdgeInsets.all(10),child:Row(children:[if(widget.multiple)Expanded(child:OutlinedButton(onPressed:busy||img==null?null:()=>render(finish:true,another:true),child:const Text('إضافة وقص آخر'))),const SizedBox(width:8),Expanded(child:FilledButton.icon(onPressed:busy||img==null?null:()=>render(finish:true),icon:const Icon(Icons.check),label:const Text('اعتماد')))]))])));}","    ])))];")
+write('lib/editor.dart',s)
+s=(root/'pubspec.yaml').read_text()
+s=replace(s,'version: 2.0.0-dev.3+10','version: 2.0.0-dev.4+11')
+write('pubspec.yaml',s)
