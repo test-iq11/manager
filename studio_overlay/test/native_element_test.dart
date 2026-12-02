@@ -4,6 +4,18 @@ import 'package:madrasati_cards/native_element.dart';
 import '../lib/appearance_design.dart';
 
 void main(){
+  test('role identifiers are stable and distinguish different control types',(){
+    final id=NativeElement.roleId('questions','field','عنوان الامتحان');
+    expect(id,NativeElement.roleId('questions','field','عنوان الامتحان'));
+    expect(id,isNot(NativeElement.roleId('questions','choice','عنوان الامتحان')));
+    expect(id,isNot(NativeElement.roleId('lists','field','عنوان الامتحان')));
+    expect(RegExp(r'^native/[A-Za-z0-9_:/-]{1,85}$').hasMatch(id),true);
+    final c=NativeElementController({},onChanged:(_){});
+    c.setStyle(id,{'background':'#176B59','foreground':'#356BD3','border':'#475569','radius':20});
+    expect(AppearanceDesign.readElements(c.snapshot)[id]['background'],'#176B59');
+    expect(()=>c.setStyle(id,{'background':'bad'}),throwsFormatException);
+    c.dispose();
+  });
   test('native overrides validate and preserve card styles; read-only rejects writes',(){
     Map<String,dynamic>? saved;
     final c=NativeElementController({'card_a':{'radius':20}},onChanged:(m){saved=AppearanceDesign.readElements(m);});

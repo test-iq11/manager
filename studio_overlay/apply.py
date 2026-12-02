@@ -70,3 +70,5 @@ runpy.run_path(str(overlay / 'print_cells.py'), run_name='__main__')
 runpy.run_path(str(overlay / 'phase_one.py'), run_name='__main__')
 
 runpy.run_path(str(overlay / 'native_elements.py'), run_name='__main__')
+
+runpy.run_path(str(overlay / 'native_detail_elements.py'), run_name='__main__')
