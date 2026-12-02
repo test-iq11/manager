@@ -31,19 +31,24 @@ void main(){
     expect(jsonEncode(s.document),before);expect(s.canUndo,false);
   });
   test('duplicate retains original route, new identity and independent drawer state',(){
-    final d=draft();DraftElements.duplicate(d,'home','a');
+    final session=DraftSession(draft()),d=session.document;DraftElements.duplicate(d,'home','a');
     final rows=d['cards'] as List;
     expect(rows[1]['target'],'schedule');expect(rows[1]['id'],isNot('a'));
     expect(rows[1]['drawer'],false);expect(rows[0]['drawer'],true);
     DraftElements.move(d,'home',1,3);
     expect(rows.last['target'],'schedule');
     DesignContract.parse(jsonEncode(d));
+    expect(session.apply(d),true);
+    session.undo();expect((session.document['cards'] as List).length,2);
+    session.redo();expect((session.document['cards'] as List).length,3);
   });
   test('card replacement preserves scope and invalid duplicate identities fail',(){
-    final d=draft();final row=DraftElements.clone(d['cards'][0] as Map);
+    final session=DraftSession(draft()),d=session.document;final row=DraftElements.clone(d['cards'][0] as Map);
     row['target']='questions';DraftElements.replace(d,row);
     expect(d['cards'][0]['target'],'questions');
     expect(d['cards'][1]['target'],'records');
+    expect(session.apply(d),true);
+    expect(session.document['cards'][0]['target'],'questions');
     (d['cards'] as List).add(DraftElements.clone(row));
     expect(()=>DraftElements.replace(d,row),throwsFormatException);
   });
