@@ -149,6 +149,95 @@ rep(p,"onDestinationSelected: (i) => setState(() => tab = i),","onDestinationSel
 p='lib/section_preview.dart'
 rep(p,"onTap:widget.allowEditing?()=>editOneTool(id):NativeActions.enabled('$scope/$id',settings)?()=>openNative(id):null","onTap:ToolWorkbench.specialized(scope,id)&&widget.allowEditing?()=>editOneTool(id):NativeActions.enabled('$scope/$id',settings)?()=>openNative(id):widget.allowEditing?()=>editOneTool(id):null")
 
+
+# Bounded nested AND/OR/NOT groups, with backwards-compatible leaf conditions.
+p='lib/row_workflow.dart'
+rep(p,"  static void validate(Map page){","""  static const maxConditionDepth=4, maxConditionNodes=40;
+  static int validateConditions(List nodes,Map<String,Map> fs,[int depth=0]){
+    if(depth>maxConditionDepth||nodes.length>maxConditions)fail('تجاوز حدود الشروط المتداخلة');
+    var count=0;
+    for(final raw in nodes){
+      if(raw is! Map)fail('شرط غير صالح');
+      final c=raw as Map;
+      count++;
+      if(c.containsKey('conditions')){
+        if(c.keys.any((k)=>!['mode','conditions','negate'].contains(k))||
+           !['all','any'].contains(c['mode'])||c['conditions'] is! List||
+           (c['conditions'] as List).isEmpty||
+           (c.containsKey('negate')&&c['negate'] is! bool))fail('مجموعة شروط غير صالحة');
+        count+=validateConditions(c['conditions'] as List,fs,depth+1);
+      }else{
+        if(c.keys.any((k)=>!['field','op','value','source'].contains(k))||
+          !fs.containsKey(c['field'])||!comparisons.containsKey(c['op']))fail('مرجع شرط غير صالح');
+        final f=fs[c['field']]!,op=c['op'];
+        if(['empty','present'].contains(op)){
+          if(c.containsKey('source'))fail('شرط الفراغ لا يحتاج حقلاً للمقارنة');
+        }else{
+          if(['gt','ge','lt','le'].contains(op)&&f['type']!='number')fail('المقارنة العددية تحتاج حقلاً رقمياً');
+          if(c.containsKey('source')){
+            if(c.containsKey('value')||fs[c['source']]?['type']!=f['type'])fail('اختر حقلاً من النوع نفسه دون قيمة ثابتة');
+          }else{literal(f,c['value']);}
+        }
+      }
+      if(count>maxConditionNodes)fail('عدد الشروط المتداخلة يتجاوز الحد');
+    }
+    return count;
+  }
+  static void validate(Map page){""")
+src=pending[p]
+start=src.index("      for(final c in cs as List){")
+end=src.index("      if(a=='notice'||a=='block'){",start)
+pending[p]=src[:start]+"      validateConditions(cs as List,fs);\n"+src[end:]
+rep(p,"    final x=values[c['field']],op=c['op'];","""    if(c.containsKey('conditions')){
+      final children=(c['conditions'] as List).cast<Map>();
+      final match=c['mode']=='all'?children.every((n)=>matches(n,values,fs)):children.any((n)=>matches(n,values,fs));
+      return c['negate']==true?!match:match;
+    }
+    final x=values[c['field']],op=c['op'];""")
+p='lib/row_workflow_editor.dart'
+rep(p,"  void save(){try{RowWorkflow.validate({'fields':widget.fields.values.toList(),RowWorkflow.key:[step]});","""  Map<String,dynamic> newLeaf()=>{'field':names.keys.first,'op':'eq','value':''};
+  Map<String,dynamic> newGroup()=>{'mode':'all','conditions':<dynamic>[newLeaf()],'negate':false};
+  Widget conditionButtons(List<Map> items,int depth)=>Wrap(spacing:8,runSpacing:4,children:[
+    OutlinedButton.icon(onPressed:items.length>=RowWorkflow.maxConditions||names.isEmpty?null:()=>setState(()=>items.add(newLeaf())),icon:const Icon(Icons.add),label:const Text('إضافة شرط')),
+    OutlinedButton.icon(onPressed:items.length>=RowWorkflow.maxConditions||names.isEmpty||depth>=RowWorkflow.maxConditionDepth?null:()=>setState(()=>items.add(newGroup())),icon:const Icon(Icons.account_tree_outlined),label:const Text('إضافة مجموعة')),
+  ]);
+  Widget conditionCard(Map c,List<Map> siblings,int depth){
+    final group=c.containsKey('conditions');
+    final children=group?(c['conditions'] as List).cast<Map>():<Map>[];
+    final compatible={for(final e in widget.fields.entries)if(e.value['type']==widget.fields[c['field']]?['type'])e.key:names[e.key]!};
+    return Card(key:ObjectKey(c),margin:const EdgeInsets.symmetric(vertical:5),child:Padding(padding:EdgeInsets.all(depth>1?6:12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      if(group)...[
+        Text('مجموعة شروط — المستوى '+(depth+1).toString(),style:Theme.of(context).textTheme.titleSmall),
+        pick('طريقة تحقق المجموعة',const {'all':'جميع الشروط (و)','any':'أي شرط (أو)'},c['mode'],(v)=>c['mode']=v),
+        SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('عكس نتيجة المجموعة (ليس)'),value:c['negate']==true,onChanged:(v)=>setState(()=>c['negate']=v)),
+        for(final child in children)conditionCard(child,children,depth+1),
+        conditionButtons(children,depth+1),
+      ]else...[
+        pick('حقل الشرط',names,c['field'],(v){c['field']=v;c.remove('source');c['value']='';c['op']='eq';}),
+        KeyedSubtree(key:ValueKey(c['field']),child:pick('المقارنة',RowWorkflow.comparisons,c['op'],(v){c['op']=v;if(['empty','present'].contains(v)){c.remove('source');c.remove('value');}else if(!c.containsKey('source')){c['value']??='';}})),
+        if(!['empty','present'].contains(c['op']))...[
+          pick('مصدر المقارنة',const {'constant':'قيمة ثابتة','field':'حقل آخر'},c.containsKey('source')?'field':'constant',(v){
+            c.remove('source');c.remove('value');
+            if(v=='field'){c['source']=compatible.keys.isEmpty?null:compatible.keys.first;}else{c['value']='';}
+          }),
+          if(c.containsKey('source'))KeyedSubtree(key:ValueKey('source '+c['field'].toString()),child:pick('حقل المقارنة',compatible,c['source'],(v)=>c['source']=v))
+          else KeyedSubtree(key:ValueKey('value '+c['field'].toString()),child:text('قيمة الشرط',c,'value')),
+        ],
+      ],
+      TextButton.icon(onPressed:()=>setState(()=>siblings.remove(c)),icon:const Icon(Icons.delete_outline),label:Text(group?'إزالة المجموعة':'إزالة الشرط')),
+    ])));
+  }
+  void save(){try{RowWorkflow.validate({'fields':widget.fields.values.toList(),RowWorkflow.key:[step]});""")
+src=pending[p]
+start=src.index("    for(final c in conditions)Card(")
+end=src.index("    if(conditions.isNotEmpty)OutlinedButton.icon(",start)
+pending[p]=src[:start]+"    for(final c in conditions)conditionCard(c,conditions,0),\n    conditionButtons(conditions,0),\n"+src[end:]
+
 for name,s in pending.items():(root/name).write_text(s,encoding='utf-8')
 shutil.copyfile(overlay/'test/studio_workflow_events_test.dart',root/'test/studio_workflow_events_test.dart')
+test_path=root/'test/studio_workflow_events_test.dart'
+test_src=test_path.read_text(encoding='utf-8')
+assert test_src.count('void main(){')==1
+test_src=test_src.replace('void main(){','void main(){\n'+"\n  test('nested groups support AND OR NOT, field comparison and alternative',(){\n    final p=sample()..[RowWorkflow.key]=[\n      action('set',{'target':'result','value':'100','conditions':[\n        {'mode':'any','conditions':[{'field':'score','op':'gt','source':'weight'},{'field':'weight','op':'eq','value':'0'}]},\n        {'mode':'all','negate':true,'conditions':[{'field':'score','op':'lt','value':'0'}]},\n      ],'otherwise':action('set',{'target':'result','value':'1'})}),\n    ];\n    final yes=<String,dynamic>{'score':80,'weight':20,'result':0};\n    final no=<String,dynamic>{'score':-1,'weight':0,'result':0};\n    expect(RowWorkflow.run(p,yes).values['result'],100);\n    expect(RowWorkflow.run(p,no).values['result'],1);\n    expect(yes['result'],0);\n    final decoded=AdvancedForms.decode(AdvancedForms.encode({'schema':1,'pages':[p]}));\n    expect((decoded['pages'] as List).single[RowWorkflow.key],p[RowWorkflow.key]);\n  });\n  test('invalid nested groups, excessive depth and conflicting operand rejected',(){\n    final p=sample();\n    void reject(Map c){\n      p[RowWorkflow.key]=[action('notice',{'message':'تنبيه','conditions':[c]})];\n      expect(()=>AdvancedForms.validatePage(p),throwsFormatException);\n    }\n    reject({'mode':'all','conditions':[]});\n    reject({'mode':'all','negate':'true','conditions':[{'field':'score','op':'eq','value':'0'}]});\n    reject({'field':'score','op':'gt','source':'weight','value':'0'});\n    Map node={'field':'score','op':'eq','value':'0'};\n    for(var i=0;i<RowWorkflow.maxConditionDepth+1;i++){node={'mode':'all','conditions':[node]};}\n    reject(node);\n  });\n",1)
+test_path.write_text(test_src,encoding='utf-8')
 print('Studio: field operands, event-specific saves and filtered reporting integrated.')
