@@ -77,6 +77,107 @@ rep(p,"  void runQuery() {","""  Future<void> exportQuery(String type) async {
   }
   void runQuery() {""")
 rep(p,"appBar: AppBar(title: const Text('الاستعلام والتعديل الجماعي')),","appBar: AppBar(title: const Text('الاستعلام والتعديل الجماعي'),actions:[PopupMenuButton<String>(tooltip:'تصدير نتائج الاستعلام فقط',enabled:queryRows?.isNotEmpty==true,onSelected:exportQuery,itemBuilder:(_)=>const [PopupMenuItem(value:'pdf',child:Text('PDF')),PopupMenuItem(value:'docx',child:Text('Word')),PopupMenuItem(value:'xlsx',child:Text('Excel'))])]),")
+
+# Read-only, typed cross-page relationship queries. Never mutate either table,
+# never join hidden fields, and flag duplicate keys rather than choosing a row.
+p='lib/advanced_forms_page.dart'
+rep(p,"BatchRecordsPage(page: AdvancedForms.copy(original))","BatchRecordsPage(page: AdvancedForms.copy(original), relatedPages: AdvancedForms.maps(AdvancedForms.copy(doc)['pages']).where((p)=>p['id']!=original['id']).toList())")
+p='lib/batch_records.dart'
+rep(p,"  static Map<String, Map> fields(Map page) => RowWorkflow.fields(page);","""  static Map<String, Map> fields(Map page) => RowWorkflow.fields(page);
+  static Map<String,Map> relationFields(Map page)=>Map<String,Map>.of(fields(page))..removeWhere((_,f)=>!['text','number'].contains(f['type']));
+  static List<Map<String,dynamic>> join(Map source,Map target,String left,String right){
+    final a=relationFields(source)[left],b=relationFields(target)[right];
+    if(a==null||b==null||a['type']!=b['type'])throw const FormatException('اختر حقلين ظاهرين من النوع نفسه');
+    final index=<Object,List<Map<String,dynamic>>>{};
+    Object? key(dynamic value){
+      if(a['type']=='number')return value is num&&value.isFinite?value:null;
+      return value is String&&value.trim().isNotEmpty?value:null;
+    }
+    for(final row in AdvancedForms.maps(target['rows'])){
+      final k=key((row['values'] as Map)[right]);
+      if(k!=null)index.putIfAbsent(k,()=>[]).add(row);
+    }
+    final result=<Map<String,dynamic>>[];
+    for(final row in AdvancedForms.maps(source['rows'])){
+      final k=key((row['values'] as Map)[left]);
+      final hits=k==null?null:index[k];
+      result.add({'sourceId':row['id'],'key':k,'status':hits==null?'missing':hits.length==1?'matched':'ambiguous',
+        if(hits?.length==1)'targetId':hits!.single['id'],
+        if(hits?.length==1)'values':{for(final f in fields(target).keys)f:(hits!.single['values'] as Map)[f]}});
+    }
+    return result;
+  }""")
+rep(p,"const BatchRecordsPage({super.key, required this.page});","const BatchRecordsPage({super.key, required this.page,this.relatedPages=const []});")
+rep(p,"  final Map<String, dynamic> page;","  final Map<String, dynamic> page;\n  final List<Map<String,dynamic>> relatedPages;")
+rep(p,"        const SizedBox(height: 16),","""        const SizedBox(height: 16),
+        OutlinedButton.icon(onPressed:widget.relatedPages.isEmpty?null:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>RelationQueryPage(source:widget.page,targets:widget.relatedPages))),icon:const Icon(Icons.account_tree_outlined),label:const Text('استعلام العلاقات بين الجداول')),""")
+pending[p]+="""
+
+class RelationQueryPage extends StatefulWidget{
+  const RelationQueryPage({super.key,required this.source,required this.targets});
+  final Map<String,dynamic> source;
+  final List<Map<String,dynamic>> targets;
+  @override State<RelationQueryPage> createState()=>_RelationQueryPageState();
+}
+class _RelationQueryPageState extends State<RelationQueryPage>{
+  int targetIndex=0;
+  String? left,right;
+  String error='';
+  List<Map<String,dynamic>>? result;
+  Map<String,dynamic> get target=>widget.targets[targetIndex];
+  Map<String,Map> get leftFields=>BatchRecords.relationFields(widget.source);
+  Map<String,Map> get rightFields=>BatchRecords.relationFields(target)..removeWhere((_,f)=>f['type']!=leftFields[left]?['type']);
+  void reset(){result=null;error='';}
+  Widget pick(String label,String? selected,Map<String,Map> options,ValueChanged<String?> changed)=>DropdownButtonFormField<String>(
+    key:ValueKey(label+targetIndex.toString()+(selected??'')),
+    initialValue:options.containsKey(selected)?selected:null,
+    isExpanded:true,decoration:InputDecoration(labelText:label),
+    items:[for(final e in options.entries)DropdownMenuItem(value:e.key,child:Text(e.value['label'].toString()))],onChanged:changed);
+  void run(){
+    try{final rows=BatchRecords.join(widget.source,target,left!,right!);setState((){result=rows;error='';});}
+    catch(e){setState((){result=null;error=e.toString();});}
+  }
+  @override Widget build(BuildContext context){
+    final rows=result;
+    final labels=BatchRecords.fields(target);
+    return Scaffold(appBar:AppBar(title:const Text('استعلام العلاقات المحلية')),
+      body:ListView(padding:const EdgeInsets.all(16),children:[
+        const Text('مطابقة السجلات بين جدولين دون تعديل البيانات. المفاتيح المكررة تظهر كتعارض، ولا تُختار نتيجة عشوائية.'),
+        DropdownButtonFormField<int>(initialValue:targetIndex,isExpanded:true,decoration:const InputDecoration(labelText:'الجدول المرتبط'),
+          items:[for(var i=0;i<widget.targets.length;i++)DropdownMenuItem(value:i,child:Text(widget.targets[i]['title'].toString()))],
+          onChanged:(v){if(v!=null)setState((){targetIndex=v;right=null;reset();});}),
+        pick('الحقل في الجدول الحالي',left,leftFields,(v)=>setState((){left=v;right=null;reset();})),
+        pick('الحقل في الجدول المرتبط',right,rightFields,(v)=>setState((){right=v;reset();})),
+        const SizedBox(height:12),
+        FilledButton.icon(onPressed:left==null||right==null?null:run,icon:const Icon(Icons.search),label:const Text('تحقق من العلاقة')),
+        if(error.isNotEmpty)Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+        if(rows!=null)...[
+          Text('مطابق: '+rows.where((r)=>r['status']=='matched').length.toString()+' | مفقود: '+rows.where((r)=>r['status']=='missing').length.toString()+' | تعارض: '+rows.where((r)=>r['status']=='ambiguous').length.toString()),
+          for(final row in rows.take(100))Card(child:ListTile(
+            title:Text(AdvancedForms.display(row['key'])),
+            subtitle:Text(row['status']=='matched'?labels.entries.map((e)=>e.value['label'].toString()+': '+AdvancedForms.display((row['values'] as Map)[e.key])).join(' • '):row['status']=='ambiguous'?'أكثر من سجل يحمل المفتاح نفسه':'لم يوجد سجل مرتبط'),
+            trailing:Icon(row['status']=='matched'?Icons.check_circle_outline:Icons.warning_amber_outlined))),
+          if(rows.length>100)const Text('تُعرض أول ١٠٠ نتيجة، والعداد يشمل جميع السجلات.'),
+        ],
+      ]));
+  }
+}
+"""
+p='test/batch_records_test.dart'
+rep(p,"void main() {","""void main() {
+  test('relationship query flags duplicate and missing keys, protects hidden fields',(){
+    final a=sample(),b=sample();
+    final joined=BatchRecords.join(a,b,'group','group');
+    expect(joined.map((r)=>r['status']),['ambiguous','ambiguous','matched']);
+    expect((joined.last['values'] as Map).containsKey('secret'),isFalse);
+    expect(joined.last['targetId'],'row_three');
+    (b['rows'] as List).removeLast();
+    expect(BatchRecords.join(a,b,'group','group').last['status'],'missing');
+    expect(()=>BatchRecords.join(a,b,'secret','group'),throwsFormatException);
+    expect(()=>BatchRecords.join(a,b,'grade','group'),throwsFormatException);
+    expect((a['rows'] as List).length,3);
+  });""")
+
 # Add explicit native destinations for the teacher hub instead of forwarding
 # unrelated tools to the same section landing screen.
 p='lib/native_actions.dart'
