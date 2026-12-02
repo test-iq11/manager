@@ -1,7 +1,7 @@
 name: Build Madrasati Admin
 on:
   push:
-    branches: [madrasati-admin-studio]
+    branches: [madrasati-admin-studio-functional]
   workflow_dispatch:
 permissions:
   contents: read
@@ -71,6 +71,8 @@ jobs:
                   raise SystemExit(0)
           raise SystemExit('Upload Madrasati-Admin-v2.1.14.zip to repository root. Older versions will not be built.')
           PYTHON
+      - name: Integrate native Studio functionality
+        run: python3 studio_overlay/apply.py '${{ steps.project.outputs.directory }}'
       - name: Test module preparation and SQLite migration
         working-directory: ${{ steps.project.outputs.directory }}
         run: |
