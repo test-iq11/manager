@@ -1,8 +1,8 @@
-name: Build Taba Android APK
+name: Taba baseline verification
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [taba-baseline-verification]
 permissions:
   contents: read
 jobs:
@@ -50,6 +50,27 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('root='+path,file=f)
           print('Selected project:',path)
           PY
+      - name: Apply exact baseline corrections
+        working-directory: ${{ steps.locate.outputs.root }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          archive=Path('../Taba-Flutter-1.1.0.zip')
+          assert hashlib.sha256(archive.read_bytes()).hexdigest()=='7353c05c14b44bcece4eb4b4d6d8679eca64e7b31e06e3378f0d59916a04517b'
+          changes={
+            'lib/editor.dart':[("import 'dart:typed_data';\n","")],
+            'lib/main.dart':[("import 'dart:typed_data';\n",""),("placement!.h/p.paper.scaleY","placement.h/p.paper.scaleY")],
+            'lib/export.dart':[("import 'dart:typed_data';\n",""),("width:a.w*mm,height:a.h*mm,child:pw.Image(image,fit:pw.BoxFit.fill)","child:pw.SizedBox(width:a.w*mm,height:a.h*mm,child:pw.Image(image,fit:pw.BoxFit.fill))"),("width:d,height:t,child:pw.Container(color:PdfColors.grey700)","child:pw.Container(width:d,height:t,color:PdfColors.grey700)"),("width:t,height:d,child:pw.Container(color:PdfColors.grey700)","child:pw.Container(width:t,height:d,color:PdfColors.grey700)")]
+          }
+          for path, replacements in changes.items():
+              p=Path(path); s=p.read_text()
+              for old,new in replacements:
+                  assert s.count(old)==1,(path,old)
+                  s=s.replace(old,new)
+              p.write_text(s)
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -67,7 +88,7 @@ jobs:
         run: flutter pub get
       - name: Analyze Dart
         working-directory: ${{ steps.locate.outputs.root }}
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        run: flutter analyze --no-fatal-infos
       - name: Run tests
         working-directory: ${{ steps.locate.outputs.root }}
         run: flutter test --reporter expanded
