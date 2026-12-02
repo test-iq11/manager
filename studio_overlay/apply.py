@@ -66,3 +66,5 @@ print("Studio native batch records module integrated; existing source archive pr
 # Apply opt-in report improvements only after the original baseline is validated.
 import runpy
 runpy.run_path(str(overlay / 'print_cells.py'), run_name='__main__')
+
+runpy.run_path(str(overlay / 'phase_one.py'), run_name='__main__')
