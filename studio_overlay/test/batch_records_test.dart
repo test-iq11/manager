@@ -1,0 +1,47 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_admin/advanced_forms_model.dart';
+import 'package:madrasati_admin/batch_records.dart';
+
+Map<String,dynamic> sample() => {
+  ...AdvancedForms.page('درجات تجريبية'),
+  'fields': <Map<String,dynamic>>[
+    {'id':'grade','label':'الدرجة','type':'number','required':true,'hidden':false,'min':0,'max':100},
+    {'id':'group','label':'الشعبة','type':'text','required':true,'hidden':false},
+    {'id':'secret','label':'حقل مخفي','type':'text','required':false,'hidden':true},
+  ],
+  'rows': <Map<String,dynamic>>[
+    {'id':'row_one','values':{'grade':45,'group':'أ','secret':'keep'}},
+    {'id':'row_two','values':{'grade':98,'group':'أ','secret':'keep2'}},
+    {'id':'row_three','values':{'grade':70,'group':'ب','secret':'keep3'}},
+  ],
+};
+void main() {
+  test('query matches only selected numeric rows', () {
+    final p=sample();
+    expect(BatchRecords.matching(p,'grade','lt','٥٠').map((r)=>r['id']), ['row_one']);
+    expect(BatchRecords.fields(p).containsKey('secret'), isFalse);
+  });
+  test('batch calculates without mutating source and retains hidden data', () {
+    final p=sample();
+    final q=BatchRecords.prepare(p,filter:'grade',comparison:'lt',matchValue:'50',
+      target:'grade',action:'add',value:'5');
+    expect((q['rows'][0]['values'] as Map)['grade'], 50);
+    expect((q['rows'][0]['values'] as Map)['secret'], 'keep');
+    expect((q['rows'][1]['values'] as Map)['grade'], 98);
+    expect((p['rows'][0]['values'] as Map)['grade'],45);
+  });
+  test('a failed row cancels the entire batch', () {
+    final p=sample();
+    expect(()=>BatchRecords.prepare(p,filter:'group',comparison:'eq',matchValue:'أ',
+      target:'grade',action:'add',value:'5'),throwsFormatException);
+    expect((p['rows'][0]['values'] as Map)['grade'],45);
+    expect((p['rows'][1]['values'] as Map)['grade'],98);
+  });
+  test('reject division by zero and hidden target', () {
+    final p=sample();
+    for (final action in ['divide','set']) {
+      expect(()=>BatchRecords.prepare(p,filter:'grade',comparison:'present',matchValue:'',
+        target:action=='divide'?'grade':'secret',action:action,value:'0'),throwsFormatException);
+    }
+  });
+}
