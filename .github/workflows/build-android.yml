@@ -1,8 +1,8 @@
-name: Taba Studio 1.2.1 verification
+name: Taba Studio 1.2.2 acceptance
 on:
   workflow_dispatch:
   push:
-    branches: [taba-studio-1.2.1]
+    branches: [taba-studio-1.2.2]
 permissions:
   contents: read
 jobs:
@@ -105,6 +105,36 @@ jobs:
               print('Verified',path,digest(s))
           assert 'version: 1.2.1+5' in (root/'pubspec.yaml').read_text()
           PY
+      - name: Apply and authenticate acceptance changes
+        working-directory: ${{ steps.locate.outputs.root }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          root=Path.cwd()
+          digest=lambda s: hashlib.sha256(s.encode('utf-8')).hexdigest()
+          changes=json.loads((root.parent/'taba-acceptance-patch.json').read_text())
+          assert len(changes)==8
+          results={}
+          for path,entry in changes.items():
+              p=root/path
+              assert p.resolve().is_relative_to(root)
+              if 'new' in entry:
+                  assert not p.exists(),path
+                  s=entry['new']
+              else:
+                  s=p.read_text()
+                  assert digest(s)==entry['before'],('baseline hash mismatch',path,digest(s))
+                  for i,j,replacement in reversed(entry['edits']):
+                      s=s[:i]+replacement+s[j:]
+              assert digest(s)==entry['after'],('result hash mismatch',path,digest(s))
+              results[path]=s
+          for path,s in results.items():
+              (root/path).write_text(s)
+              print('Verified',path,digest(s))
+          assert 'version: 1.2.2+6' in (root/'pubspec.yaml').read_text()
+          PY
       - name: Install PDF geometry verification tools
         run: |
           if ! command -v pdfinfo >/dev/null || ! command -v pdftoppm >/dev/null; then
@@ -138,13 +168,13 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Taba-Studio-1.2.1-APK
+          name: Taba-Studio-1.2.2-APK
           path: ${{ steps.locate.outputs.root }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
       - name: Upload resolved dependency lock
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Taba-1.2.1-Dependency-Lock
+          name: Taba-1.2.2-Dependency-Lock
           path: ${{ steps.locate.outputs.root }}/pubspec.lock
           if-no-files-found: ignore
