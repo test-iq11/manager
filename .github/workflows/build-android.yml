@@ -1,10 +1,11 @@
-name: Taba Studio 1.2.2 acceptance
+name: Taba Studio 1.2.3 final review
 on:
   workflow_dispatch:
   push:
-    branches: [taba-studio-1.2.2]
+    branches: [taba-studio-1.2.3]
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -135,6 +136,16 @@ jobs:
               print('Verified',path,digest(s))
           assert 'version: 1.2.2+6' in (root/'pubspec.yaml').read_text()
           PY
+      - name: Apply reviewed Studio improvements
+        working-directory: ${{ steps.locate.outputs.root }}
+        run: python3 ../taba-studio-review.py
+      - name: Restore previously verified dependency lock
+        uses: actions/download-artifact@v4
+        with:
+          name: Taba-1.2.2-Dependency-Lock
+          run-id: 46940465307
+          github-token: ${{ github.token }}
+          path: ${{ steps.locate.outputs.root }}
       - name: Install PDF geometry verification tools
         run: |
           if ! command -v pdfinfo >/dev/null || ! command -v pdftoppm >/dev/null; then
@@ -155,10 +166,10 @@ jobs:
         run: bash tool/bootstrap_android.sh
       - name: Resolve dependencies
         working-directory: ${{ steps.locate.outputs.root }}
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
       - name: Analyze Dart
         working-directory: ${{ steps.locate.outputs.root }}
-        run: flutter analyze --no-fatal-infos
+        run: flutter analyze
       - name: Run tests
         working-directory: ${{ steps.locate.outputs.root }}
         run: flutter test --reporter expanded
@@ -168,13 +179,23 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Taba-Studio-1.2.2-APK
+          name: Taba-Studio-1.2.3-APK
           path: ${{ steps.locate.outputs.root }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
       - name: Upload resolved dependency lock
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Taba-1.2.2-Dependency-Lock
+          name: Taba-1.2.3-Dependency-Lock
           path: ${{ steps.locate.outputs.root }}/pubspec.lock
           if-no-files-found: ignore
+      - name: Package exact verified Flutter source
+        working-directory: ${{ steps.locate.outputs.root }}
+        run: |
+          zip -qr ../Taba-Studio-1.2.3-source.zip lib test tool android pubspec.yaml pubspec.lock analysis_options.yaml -x 'android/.gradle/*' 'android/app/build/*' 'android/local.properties'
+      - name: Upload verified Flutter source
+        uses: actions/upload-artifact@v4
+        with:
+          name: Taba-Studio-1.2.3-source
+          path: Taba-Studio-1.2.3-source.zip
+          if-no-files-found: error
