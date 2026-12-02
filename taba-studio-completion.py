@@ -348,3 +348,274 @@ void main(){
   });
 }
 ''')
+
+
+# Studio 2.0 user-reported crop and workflow fixes.
+s=(root/'lib/engine.dart').read_text()
+a=s.index('List<double> detectQuad(');b=s.index('class ProcessRequest',a)
+s=s[:a]+'''// Select a supported four-sided contour, not the extreme points of every
+// bright foreground pixel. Multiple thresholds cover shadows and dark covers.
+List<double> detectQuad(Uint8List data){
+  final raw=decode(data),s=im.copyResize(raw,width:raw.width>=raw.height?360:null,height:raw.height>raw.width?360:null);
+  final w=s.width,h=s.height,n=w*h;
+  if(w<12||h<12)return List.of(fullQuad);
+  final lum=Float32List(n);
+  for(var y=0;y<h;y++){for(var x=0;x<w;x++){lum[y*w+x]=s.getPixel(x,y).luminance.toDouble();}}
+  final border=<double>[for(var x=0;x<w;x++)... [lum[x],lum[(h-1)*w+x]],for(var y=1;y<h-1;y++)... [lum[y*w],lum[y*w+w-1]]]..sort();
+  final med=border[border.length~/2];
+  final sorted=lum.toList()..sort();
+  final low=sorted[(n*.15).floor()],high=sorted[(n*.85).floor()];
+  if(high-low<18)return List.of(fullQuad);
+  double at(double x,double y)=>lum[y.round().clamp(0,h-1)*w+x.round().clamp(0,w-1)];
+  double cross(math.Point<int> a,math.Point<int> b,math.Point<int> c)=>(b.x-a.x)*(c.y-a.y).toDouble()-(b.y-a.y)*(c.x-a.x).toDouble();
+  List<math.Point<int>> hull(List<math.Point<int>> points){
+    points.sort((a,b)=>a.x==b.x?a.y.compareTo(b.y):a.x.compareTo(b.x));
+    final l=<math.Point<int>>[],u=<math.Point<int>>[];
+    for(final p in points){while(l.length>=2&&cross(l[l.length-2],l.last,p)<=0){l.removeLast();}l.add(p);}
+    for(final p in points.reversed){while(u.length>=2&&cross(u[u.length-2],u.last,p)<=0){u.removeLast();}u.add(p);}
+    return [...l.take(math.max(0,l.length-1)),...u.take(math.max(0,u.length-1))];
+  }
+  double area(List<math.Point<int>> p){
+    double total=0;for(var i=0;i<p.length;i++){final a=p[i],b=p[(i+1)%p.length];total+=a.x*b.y-a.y*b.x;}return total.abs()/2;
+  }
+  var bestScore=0.0;List<double>? best;
+  void candidate(List<math.Point<int>> contour,int count){
+    final p=hull(contour);if(p.length<4)return;
+    final originalArea=area(p);
+    if(originalArea<n*.09||originalArea>n*.94||count/originalArea<.38)return;
+    while(p.length>4){
+      var index=0;double cost=double.infinity;
+      for(var i=0;i<p.length;i++){
+        final v=cross(p[(i+p.length-1)%p.length],p[i],p[(i+1)%p.length]).abs();
+        if(v<cost){cost=v;index=i;}
+      }p.removeAt(index);
+    }
+    final qa=area(p);if(qa/originalArea<.79||qa<n*.085)return;
+    var first=0;for(var i=1;i<4;i++){if(p[i].x/w+p[i].y/h<p[first].x/w+p[first].y/h)first=i;}
+    final q=<double>[for(var i=0;i<4;i++)... [p[(first+i)%4].x/(w-1),p[(first+i)%4].y/(h-1)]];
+    if(!validQuad(q))return;
+    double edge=0,minSide=1,touch=0;
+    for(var i=0;i<4;i++){
+      final a=p[i],b=p[(i+1)%4],dx=(b.x-a.x).toDouble(),dy=(b.y-a.y).toDouble(),length=math.sqrt(dx*dx+dy*dy);
+      if(length<12)return;
+      final nx=-dy/length,ny=dx/length;
+      double support=0;
+      for(var k=1;k<=20;k++){
+        final t=k/21,x=a.x+t*dx,y=a.y+t*dy;
+        if(x<3||x>w-4||y<3||y>h-4){touch++;continue;}
+        double strongest=0;
+        for(var offset=-3;offset<=3;offset++){
+          final v=(at(x+(offset+3)*nx,y+(offset+3)*ny)-at(x+(offset-3)*nx,y+(offset-3)*ny)).abs();
+          strongest=math.max(strongest,v);
+        }
+        support+=math.min(1.0,strongest/36);
+      }
+      edge+=support/20;minSide=math.min(minSide,support/20);
+    }
+    final score=edge/4*.65+minSide*.35+math.sqrt(qa/n)*.16-touch/80*.55;
+    if(minSide<.18||edge/4<.30||score<=bestScore)return;
+    bestScore=score;best=q;
+  }
+  final thresholds=<double>{med+25,med+45,med-25,med-45,low+(high-low)*.36,low+(high-low)*.58,low+(high-low)*.72};
+  final queue=Int32List(n);
+  for(final threshold in thresholds.where((t)=>t>5&&t<250)){
+    for(final bright in [true,false]){
+      final mask=Uint8List(n);
+      for(var i=0;i<n;i++){if(bright?lum[i]>=threshold:lum[i]<=threshold)mask[i]=1;}
+      // Close narrow printed gaps without joining broad background areas.
+      final closed=Uint8List.fromList(mask);
+      for(var y=1;y<h-1;y++){for(var x=1;x<w-1;x++){
+        final i=y*w+x;
+        if(mask[i]==0&&((mask[i-1]==1&&mask[i+1]==1)||(mask[i-w]==1&&mask[i+w]==1)))closed[i]=1;
+      }}
+      for(var i=0;i<n;i++){
+        if(closed[i]!=1)continue;
+        var head=0,tail=1;queue[0]=i;closed[i]=2;
+        final minX=List<int>.filled(h,w),maxX=List<int>.filled(h,-1);
+        while(head<tail){
+          final pos=queue[head++],x=pos%w,y=pos~/w;
+          minX[y]=math.min(minX[y],x);maxX[y]=math.max(maxX[y],x);
+          for(final next in [if(x>0)pos-1,if(x<w-1)pos+1,if(y>0)pos-w,if(y<h-1)pos+w]){
+            if(closed[next]==1){closed[next]=2;queue[tail++]=next;}
+          }
+        }
+        if(tail<n*.055||tail>n*.94)continue;
+        candidate([for(var y=0;y<h;y++)if(maxX[y]>=0)... [math.Point<int>(minX[y],y),math.Point<int>(maxX[y],y)]],tail);
+      }
+    }
+  }
+  return bestScore>=.41?best!:List.of(fullQuad);
+}
+'''+s[b:]
+write('lib/engine.dart',s)
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,'bool compareOriginal=false,showHistogram=false;','bool compareOriginal=false,showHistogram=false,largePreview=false;\n  List<double>? dragBase;Offset? dragOrigin;')
+s=replace(s,'if(widget.adjustOnly)showPreview=true;','showPreview=true;')
+s=s.replace('if(widget.adjustOnly&&thumb!=null)live.submit(spec);','if(thumb!=null)live.submit(spec);')
+s=replace(s,'else if(widget.autoDetect){await auto();}','else if(widget.autoDetect){await auto();}else{live.submit(spec);}')
+s=replace(s,"if(mounted)setState(()=>spec=spec.copy(quad:q));","if(mounted){setState(()=>spec=spec.copy(quad:q));if(thumb!=null)live.submit(spec);}")
+s=replace(s,'if(widget.adjustOnly&&!finish){live.submit(spec);return;}','if(!finish){setState(()=>showPreview=true);live.submit(spec);return;}')
+s=replace(s,'if(widget.adjustOnly)await live.cancelPendingAndDrain();','await live.cancelPendingAndDrain();')
+s=replace(s,'onResult:(data){if(mounted&&!busy)setState(()=>preview=data);}','onResult:(data){if(mounted)setState(()=>preview=data);}')
+s=s.replace('busy||(showPreview&&!widget.adjustOnly)','busy')
+a=s.index('  void start(DragStartDetails');b=s.index('  Widget slider',a)
+s=s[:a]+'''  void start(DragStartDetails d,Size s){
+    final p=points(s),pos=d.localPosition-const Offset(22,22);
+    final handles=[...p,for(var i=0;i<4;i++)(p[i]+p[(i+1)%4])/2];
+    double best=44;handle=-2;
+    for(var i=0;i<4;i++){final distance=(handles[i]-pos).distance;if(distance<best){best=distance;handle=i;}}
+    if(handle==-2){best=36;for(var i=4;i<8;i++){final distance=(handles[i]-pos).distance;if(distance<best){best=distance;handle=i;}}}
+    if(handle==-2){final path=Path()..addPolygon(p,true);if(path.contains(pos))handle=-1;}
+    dragBase=List.of(spec.quad);dragOrigin=pos;
+    setState(()=>cursor=handle>=0?handles[handle]:null);
+  }
+  void update(DragUpdateDetails d,Size s){
+    if(handle==-2||dragBase==null||dragOrigin==null)return;
+    final delta=d.localPosition-const Offset(22,22)-dragOrigin!;
+    final q=moveCropHandles(dragBase!,handle,delta.dx/s.width,delta.dy/s.height);
+    setState((){
+      spec=spec.copy(quad:q);
+      cursor=cropHandlePoint(q,handle,s);
+    });
+    if(thumb!=null)live.submit(spec);
+  }
+  void endDrag(){
+    if(dragBase!=null&&!listEquals(dragBase,spec.quad)){undoStack.add(spec.copy(quad:dragBase));if(undoStack.length>60)undoStack.removeAt(0);redoStack.clear();}
+    setState((){cursor=null;dragBase=null;dragOrigin=null;handle=-2;});
+  }
+'''+s[b:]
+s=replace(s,'Expanded(flex:5,child:Container(margin:const EdgeInsets.all(12)','Expanded(flex:largePreview?20:widget.adjustOnly?8:7,child:Container(margin:const EdgeInsets.all(4)')
+s=replace(s,'padding:const EdgeInsets.all(14),child:img==null?','padding:const EdgeInsets.all(4),child:img==null?')
+s=replace(s,'Center(child:Image.memory(preview!,fit:BoxFit.contain,gaplessPlayback:true))','SizedBox.expand(child:Image.memory(preview!,fit:BoxFit.contain,gaplessPlayback:true))')
+s=replace(s,'Center(child:RawImage(image:img,fit:BoxFit.contain))','SizedBox.expand(child:RawImage(image:img,fit:BoxFit.contain))')
+s=replace(s,'Center(child:Image.memory(thumb!,fit:BoxFit.contain,gaplessPlayback:true))','SizedBox.expand(child:Image.memory(thumb!,fit:BoxFit.contain,gaplessPlayback:true))')
+s=replace(s,'final scale=math.min((odd?c.maxHeight:c.maxWidth)/img.width,(odd?c.maxWidth:c.maxHeight)/img.height);','final scale=math.max(.01,math.min(((odd?c.maxHeight:c.maxWidth)-44)/img.width,((odd?c.maxWidth:c.maxHeight)-44)/img.height));')
+s=replace(s,'SizedBox(width:s.width,height:s.height,child:GestureDetector','SizedBox(width:s.width+44,height:s.height+44,child:GestureDetector')
+s=replace(s,'onPanEnd:(_)=>setState(()=>cursor=null),onPanCancel:()=>setState(()=>cursor=null)','onPanEnd:(_)=>endDrag(),onPanCancel:endDrag')
+s=replace(s,'child:CustomPaint(painter:CropPainter(img,spec.quad,widget.previous,cursor))','child:Padding(padding:const EdgeInsets.all(22),child:CustomPaint(painter:CropPainter(img,spec.quad,widget.previous,cursor)))')
+s=replace(s,'actions:[IconButton(tooltip:\'استعادة الأصل\'','actions:[IconButton(tooltip:largePreview?\'إظهار الأدوات\':\'تكبير المعاينة\',onPressed:()=>setState(()=>largePreview=!largePreview),icon:Icon(largePreview?Icons.fullscreen_exit:Icons.fullscreen)),IconButton(tooltip:\'استعادة الأصل\'')
+s=replace(s,'if(widget.adjustOnly)...[\n    IconButton','if(widget.adjustOnly)...[\n    IconButton') if False else s
+s=replace(s,"if(!widget.adjustOnly)...[OutlinedButton.icon(onPressed:busy||img==null?null:auto","if(!widget.adjustOnly)...[OutlinedButton.icon(onPressed:busy||img==null?null:(){setState(()=>showPreview=false);auto();}")
+s=replace(s,'()=>setState(()=>spec=spec.copy(quad:List.of(fullQuad)))','(){setState((){spec=spec.copy(quad:List.of(fullQuad));showPreview=false;});if(thumb!=null)live.submit(spec);}')
+s=replace(s,'()=>setState(()=>viewTurns=(viewTurns+1)%4)','()=>setState((){viewTurns=(viewTurns+1)%4;showPreview=false;})')
+s=replace(s,"label:Text(showPreview?'تحرير':'معاينة')),","label:Text(showPreview?'تعديل الحدود':'عرض النتيجة')),if(!widget.adjustOnly&&!showPreview&&preview!=null)SizedBox(width:52,height:44,child:Image.memory(preview!,fit:BoxFit.contain,gaplessPlayback:true)),")
+s=replace(s,'Expanded(flex:4,child:ListView(padding:','if(!largePreview)Expanded(flex:widget.adjustOnly?3:4,child:ListView(padding:')
+# Make result visible immediately while keeping the crop handles editable on demand.
+s=replace(s,'showPreview=false;}),icon:const Icon(Icons.restart_alt)','showPreview=false;}),icon:const Icon(Icons.restart_alt)') if False else s
+# Lens samples the true control point; intersect source without shifting its center.
+s=replace(s,'c.drawImageRect(image,l,lens,Paint());','''final clipped=l.intersect(src);
+      if(!clipped.isEmpty){
+        final target=Rect.fromLTRB(lens.left+(clipped.left-l.left)/l.width*lens.width,lens.top+(clipped.top-l.top)/l.height*lens.height,lens.left+(clipped.right-l.left)/l.width*lens.width,lens.top+(clipped.bottom-l.top)/l.height*lens.height);
+        c.drawImageRect(image,clipped,target,Paint()..filterQuality=FilterQuality.medium);
+      }''')
+s+='''
+// Shared geometry for corner, edge and whole-quad dragging.
+Offset? cropHandlePoint(List<double> q,int handle,Size size){
+  if(handle<0||handle>7)return null;
+  Offset p(int i)=>Offset(q[i*2]*size.width,q[i*2+1]*size.height);
+  return handle<4?p(handle):(p(handle-4)+p((handle-3)%4))/2;
+}
+List<double> moveCropHandles(List<double> base,int handle,double dx,double dy){
+  if(handle< -1||handle>7)return List.of(base);
+  final ids=handle==-1?[0,1,2,3]:handle<4?[handle]:[handle-4,(handle-3)%4];
+  var mx=dx,my=dy;
+  for(final i in ids){
+    mx=dx>=0?math.min(mx,1-base[i*2]):math.max(mx,-base[i*2]);
+    my=dy>=0?math.min(my,1-base[i*2+1]):math.max(my,-base[i*2+1]);
+  }
+  List<double> moved(double t){
+    final q=List<double>.of(base);
+    for(final i in ids){q[i*2]=(base[i*2]+mx*t).clamp(0.0,1.0);q[i*2+1]=(base[i*2+1]+my*t).clamp(0.0,1.0);}
+    return q;
+  }
+  final q=moved(1);if(validQuad(q))return q;
+  double low=0,high=1;
+  for(var i=0;i<14;i++){final mid=(low+high)/2;if(validQuad(moved(mid))){low=mid;}else{high=mid;}}
+  return moved(low);
+}
+'''
+write('lib/editor.dart',s)
+s=(root/'lib/main.dart').read_text()
+s=replace(s,'  Future<void> importFiles(bool crop)async{','''  Future<void> importPhotos()async{
+    final files=await ImagePicker().pickMultiImage();
+    if(files.isEmpty||!mounted)return;
+    final before=p.pieces.length;
+    for(final file in files){
+      if(!mounted)return;
+      try{await addSource(await file.readAsBytes(),crop:true);}catch(e){toast(file.name+': '+e.toString());}
+    }
+    if(mounted&&p.pieces.length>before)setState(()=>tab=1);
+  }
+  Future<void> importFiles(bool crop)async{''')
+s=replace(s,"work(addMenu),height:84),const SizedBox(height:8),bento('الورقة كاملة'","work(importPhotos),height:84),const SizedBox(height:8),bento('الورقة كاملة'")
+s=replace(s,'work(fullPage),height:84)]))]),','work(fullPage),height:84,wide:true)]))]),')
+s=replace(s,'{double height=92,String? detail})=>SizedBox(height:height','{double height=92,String? detail,bool wide=false})=>SizedBox(height:height')
+s=replace(s,'child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,color:Colors.white,size:26)','child:wide?Row(children:[Icon(icon,color:Colors.white,size:26),const SizedBox(width:8),Expanded(child:Text(title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontWeight:FontWeight.bold,fontSize:14)))]):Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,color:Colors.white,size:26)')
+s=replace(s,"Row(children:[Expanded(child:bento('المسح السريع'","Row(children:[Expanded(flex:2,child:bento('المسح السريع'")
+s=replace(s,"Expanded(child:Column(children:[bento('استيراد الصور'","Expanded(flex:3,child:Column(children:[bento('استيراد الصور'")
+s=replace(s,"SizedBox(height:120,child:Row(children:[Expanded(child:ToolCard(title:'القص'","SizedBox(height:92,child:Row(children:[Expanded(child:ToolCard(title:'القص'")
+s=replace(s,"Expanded(child:ToolCard(title:'تحسين الصور',icon:Icons.image_outlined,color:const Color(0xff387fbd),onTap:()=>go(6)))","Expanded(flex:2,child:bento('تحسين الصور',Icons.image_outlined,const Color(0xff387fbd),()=>go(6),wide:true))")
+s=replace(s,'Future<void> changePaper(Paper paper)async{var pieces','Future<void> changePaper(Paper paper)async{if(paper.fullPage)paper=paper.copy(margin:0,fullFit:false,free:false,guides:false,frameWidth:0,scaleX:1,scaleY:1);var pieces')
+s=replace(s,'if(paper.fullPage&&(!p.paper.fullPage||paper.fullFit!=p.paper.fullFit))','if(paper.fullPage)')
+s=replace(s,'p.paper.copy(fullPage:true,free:false,margin:0,guides:false,scaleX:1,scaleY:1)','p.paper.copy(fullPage:true,fullFit:false,free:false,margin:0,guides:false,frameWidth:0,scaleX:1,scaleY:1)')
+s=replace(s,'paper.copy(margin:vals[0]!,gap:','paper.copy(margin:paper.fullPage?0:vals[0]!,fullFit:paper.fullPage?false:paper.fullFit,guides:paper.fullPage?false:paper.guides,frameWidth:paper.fullPage?0:paper.frameWidth,gap:')
+s=replace(s,"if(paper.fullPage)SwitchListTile(title:const Text('احتواء الصورة دون قص'),subtitle:const Text('عند إيقافه تُملأ الورقة مع قص الزوائد دون تشويه'),value:paper.fullFit,onChanged:(x)=>setState(()=>paper=paper.copy(fullFit:x))),","if(paper.fullPage)const ListTile(leading:Icon(Icons.crop_free),title:Text('ملء الورقة دون هوامش'),subtitle:Text('يُقص الزائد من الصورة دون تشويه النسب. قد تفرض الطابعة هامشاً مادياً.')),")
+s=replace(s,"numberField('هامش الورقة (ملم)',fields[0]),if(!paper.fullPage)...[","if(!paper.fullPage)...[numberField('هامش الورقة (ملم)',fields[0]),")
+s=replace(s,"SwitchListTile(title:const Text('علامات القص'),value:paper.guides,onChanged:(x)=>setState(()=>paper=paper.copy(guides:x))),","if(!paper.fullPage)SwitchListTile(title:const Text('علامات القص'),value:paper.guides,onChanged:(x)=>setState(()=>paper=paper.copy(guides:x))),")
+s=replace(s,"ExpansionTile(title:const Text('خلفية وإطار الورقة')","if(!paper.fullPage)ExpansionTile(title:const Text('خلفية وإطار الورقة')")
+s=replace(s,'Positioned(left:paper.margin*scale,top:paper.margin*scale,right:paper.margin*scale,bottom:paper.margin*scale','if(!paper.fullPage)Positioned(left:paper.margin*scale,top:paper.margin*scale,right:paper.margin*scale,bottom:paper.margin*scale')
+s=s.replace('if(paper.frameWidth>0)Positioned.fill','if(!paper.fullPage&&paper.frameWidth>0)Positioned.fill')
+s=s.replace('foregroundDecoration:paper.frameWidth>0?','foregroundDecoration:!paper.fullPage&&paper.frameWidth>0?')
+write('lib/main.dart',s)
+s=(root/'lib/model.dart').read_text()
+s=replace(s,'if(p.fullPage) return List.generate(pieces.length,(i)=>Placement(pieces[i],i,p.margin,p.margin,p.w-2*p.margin,p.h-2*p.margin));','if(p.fullPage) return List.generate(pieces.length,(i)=>Placement(pieces[i].copy(fit:false),i,0,0,p.w,p.h));')
+# Old saved full-page layouts may have nonzero margins; validate against effective full-page bounds.
+s=s.replace('a.x>=paper.margin','a.x>=(paper.fullPage?0:paper.margin)').replace('a.y>=paper.margin','a.y>=(paper.fullPage?0:paper.margin)').replace('paper.w-paper.margin+','paper.w-(paper.fullPage?0:paper.margin)+').replace('paper.h-paper.margin+','paper.h-(paper.fullPage?0:paper.margin)+')
+write('lib/model.dart',s)
+s=(root/'lib/export.dart').read_text()
+s=replace(s,'if(p.guides&&a.piece.kind==','if(!p.fullPage&&p.guides&&a.piece.kind==')
+s=replace(s,'if(p.frameWidth>0)widgets.add','if(!p.fullPage&&p.frameWidth>0)widgets.add')
+write('lib/export.dart',s)
+s=(root/'test/studio_flow_test.dart').read_text()
+s=replace(s,"await tester.ensureVisible(find.text('احتواء الصورة دون قص'));await tester.tap(find.text('احتواء الصورة دون قص'));await tester.pump();await tester.pump(const Duration(milliseconds:500));","expect(find.text('ملء الورقة دون هوامش'),findsOneWidget);")
+s=replace(s,"expect(v.saved?.paper.fullFit,isFalse);","expect(v.saved?.paper.fullFit,isFalse);expect(v.saved?.paper.margin,0);")
+write('test/studio_flow_test.dart',s)
+write('test/crop_feedback_test.dart','''import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as im;
+import 'package:taba/editor.dart';
+import 'package:taba/engine.dart';
+import 'package:taba/model.dart';
+void main(){
+  test('A corner drag retains the finger offset and lens centers on the actual handle',(){
+    const q=<double>[.2,.2,.8,.2,.8,.8,.2,.8];
+    final next=moveCropHandles(q,0,.05,.04);
+    expect(next[0],closeTo(.25,.00001));expect(next[1],closeTo(.24,.00001));
+    final pos=cropHandlePoint(next,0,const Size(400,500))!;
+    expect(pos.dx,closeTo(100,.001));expect(pos.dy,closeTo(120,.001));
+    expect(validQuad(moveCropHandles(q,0,.8,.9)),isTrue);
+  });
+  test('Edge and whole document drags preserve their geometry',(){
+    const q=<double>[.2,.2,.8,.2,.8,.8,.2,.8];
+    final next=moveCropHandles(q,4,0,.1);
+    expect(next[1],closeTo(.3,.00001));expect(next[3],closeTo(.3,.00001));expect(next[5],.8);
+    final all=moveCropHandles(q,-1,.5,.5);
+    expect(all[2],1);expect(all[5],1);expect(validQuad(all),isTrue);
+  });
+  test('Edge detection prefers a central rectangular page over disconnected bright clutter',(){
+    final image=im.Image(width:240,height:320,numChannels:3);im.fill(image,color:im.ColorRgb8(45,42,40));
+    for(var y=70;y<265;y++){for(var x=48;x<194;x++){image.setPixelRgb(x,y,225,225,220);}}
+    for(var y=0;y<30;y++){for(var x=195;x<240;x++){image.setPixelRgb(x,y,248,248,248);}}
+    final q=detectQuad(im.encodeJpg(image));expect(validQuad(q),isTrue);
+    expect(q[0],closeTo(.20,.06));expect(q[1],closeTo(.22,.06));expect(q[4],closeTo(.81,.06));expect(q[5],closeTo(.83,.06));
+  });
+  test('Full page uses the complete sheet even for old contained layouts',(){
+    const paper=Paper(fullPage:true,fullFit:true,margin:6);
+    final p=Project(id:'p',name:'p',paper:paper,pieces:const [Piece(id:'a',source:'s',result:'r')]);
+    final a=p.layout.single;expect(a.x,0);expect(a.y,0);expect(a.w,paper.w);expect(a.h,paper.h);expect(a.piece.fit,isFalse);
+  });
+}
+''')
+s=(root/'pubspec.yaml').read_text()
+s=replace(s,'version: 2.0.0-dev.2+9','version: 2.0.0-dev.3+10')
+write('pubspec.yaml',s)
