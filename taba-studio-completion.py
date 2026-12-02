@@ -10,6 +10,11 @@ def write(path,s):
 s=(root/'tool/bootstrap_android.sh').read_text()
 s=replace(s,'gradle.write_text(g)','''if 'com.tom-roush:pdfbox-android' not in g:
     g += '\\n\\ndependencies {\\n    implementation("com.tom-roush:pdfbox-android:2.0.27.0")\\n}\\n'
+# PDFBox treats JP2ForAndroid as optional; only page assembly/encryption use PDFBox.
+# Preserve R8 for the rest of the app and suppress exactly these optional references.
+rules=Path('android/app/taba-pdfbox-optional.pro')
+rules.write_text('# Optional JPX codec is not bundled; native PDF operations preserve encoded image streams.\\n-dontwarn com.gemalto.jp2.JP2Decoder\\n-dontwarn com.gemalto.jp2.JP2Encoder\\n')
+g += '\\nandroid {\\n    buildTypes {\\n        getByName("release") {\\n            proguardFiles(file("taba-pdfbox-optional.pro"))\\n        }\\n    }\\n}\\n'
 gradle.write_text(g)''')
 write('tool/bootstrap_android.sh',s)
 s=(root/'tool/android_overlay/MainActivity.kt').read_text()
