@@ -54,9 +54,8 @@ replace(p,"const Text('مدرستي\\nمركز الإدارة والتحديث'"
 replace(p,"const Text('أدر الأقسام وابنِ إصداراً واحداً لجميع الأقسام.'","const Text('حرّر التصميم والوظائف، واختبر المسودة قبل النشر.'")
 replace(p,"const Text('مشروع واحد · مدرستي'","const Text('مساحة المالك • تطوير آمن'")
 replace(p,"child:const Text('إدارة المشروع')","child:const Text('استكشاف الأقسام')")
-replace(p,"crossAxisCount:3,crossAxisSpacing:10,mainAxisSpacing:10,childAspectRatio:.85,children:","crossAxisCount:2,crossAxisSpacing:10,mainAxisSpacing:10,childAspectRatio:1.25,children:")
+replace(p,"crossAxisCount:3,mainAxisSpacing:10,crossAxisSpacing:10,childAspectRatio:.85,children:","crossAxisCount:2,crossAxisSpacing:10,mainAxisSpacing:10,childAspectRatio:1.25,children:")
 replace(p,"Widget panel(Widget child)=>Card(elevation:0,shape:","Widget panel(Widget child)=>Card(elevation:0,color:Theme.of(context).colorScheme.surface,shape:")
-replace(p,"textTheme:base.textTheme.copyWith(titleLarge:","textTheme:base.textTheme.copyWith(titleLarge:") if False else None
 
 for name in ['lib/preview_session.dart','lib/preview_cards_page.dart','test/preview_session_test.dart']:
     src=overlay/name
