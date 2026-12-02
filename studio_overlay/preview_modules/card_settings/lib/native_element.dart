@@ -61,7 +61,7 @@ class NativeElement extends StatelessWidget {
       Widget colorChoice(String key,String label)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(label),Wrap(spacing:6,runSpacing:4,children:[
           ChoiceChip(label:const Text('افتراضي'),selected:draft[key]==null,onSelected:(_)=>update(()=>draft.remove(key))),
-          for(final e in palette.entries)ChoiceChip(label:Text(e.value),avatar:CircleAvatar(backgroundColor:_color(e.key.trim()),radius:8),selected:draft[key]==e.key.trim(),onSelected:(_)=>update(()=>draft[key]=e.key.trim())),
+          for(final e in palette.entries)ChoiceChip(key:ValueKey('native-color-$key-${e.key.trim()}'),label:Text(e.value),avatar:CircleAvatar(backgroundColor:_color(e.key.trim()),radius:8),selected:draft[key]==e.key.trim(),onSelected:(_)=>update(()=>draft[key]=e.key.trim())),
         ])]);
       Widget number(String key,String label,double min,double max,double value)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Row(children:[Expanded(child:Text(label)),TextButton(onPressed:()=>update(()=>draft.remove(key)),child:const Text('افتراضي'))]),

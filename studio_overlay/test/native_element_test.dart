@@ -39,7 +39,9 @@ void main(){
     c.toggle();await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('native-edit-native/schedule/distribute')));await tester.pumpAndSettle();
     expect(find.text('تطبيق خصائص العنصر'),findsOneWidget);
-    await tester.tap(find.text('أخضر').first);await tester.pumpAndSettle();
+    final color=find.byKey(const ValueKey('native-color-border-#176B59'));
+    await tester.ensureVisible(color);await tester.pumpAndSettle();
+    await tester.tap(color);await tester.pumpAndSettle();
     await tester.tap(find.text('تطبيق خصائص العنصر'));await tester.pumpAndSettle();
     expect(saved!['native/schedule/distribute']['border'],'#176B59');
     expect(runs,1);
