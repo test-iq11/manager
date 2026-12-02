@@ -386,3 +386,13 @@ s=replace(s,"void main(){",'''void main(){
     expect(tester.takeException(),isNull);
   });''')
 write('test/studio_flow_test.dart',s)
+
+# The main screen intentionally displays a progress indicator while a scan modal is open.
+# Pump only route animations before dismissal; do not wait for the indefinite spinner.
+s=(root/'test/studio_flow_test.dart').read_text()
+s=replace(s,"await tester.tap(find.text('المسح السريع'));await tester.pumpAndSettle();","await tester.tap(find.text('المسح السريع'));await tester.pump();await tester.pump(const Duration(milliseconds:500));")
+s=replace(s,"await tester.tap(find.text('دقة عالية'));await tester.pumpAndSettle();","await tester.tap(find.text('دقة عالية'));await tester.pump();await tester.pump(const Duration(milliseconds:300));")
+s=replace(s,"await tester.ensureVisible(find.text('القوالب'));await tester.tap(find.text('القوالب'));","await tester.scrollUntilVisible(find.text('القوالب'),200);await tester.tap(find.text('القوالب'));")
+# Scroll to the dimensions if the grid is below the viewport.
+s=replace(s,"expect(find.text('85.6 × 54.0 ملم'),findsWidgets);","await tester.scrollUntilVisible(find.text('85.6 × 54.0 ملم').first,150,scrollable:find.byType(Scrollable).first);expect(find.text('85.6 × 54.0 ملم'),findsWidgets);")
+write('test/studio_flow_test.dart',s)
