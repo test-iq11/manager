@@ -551,7 +551,7 @@ canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)",
     final height=t['canvasHeight'], blocks=t['canvas'];
     if(height is! int||height<60||height>240||blocks is! List||blocks.length>32)throw const FormatException('مساحة التصميم غير صالحة');
     for(final raw in blocks){
-      if(raw is! Map||!const {'kind','x','y','w','h','text','rowId','fieldId','color','fontSize','align','border'}.containsAll(raw.keys)||!['text','image','field','rectangle'].contains(raw['kind']))throw const FormatException('عنصر تصميم غير صالح');
+      if(raw is! Map||!const {'kind','x','y','w','h','text','rowId','fieldId','color','fontSize','align','border','cells','numerator','denominator'}.containsAll(raw.keys)||!['text','image','field','rectangle','table','fraction'].contains(raw['kind']))throw const FormatException('عنصر تصميم غير صالح');
       for(final key in ['x','y','w','h']){if(raw[key] is! int)throw const FormatException('إحداثيات غير صالحة');}
       if(raw.containsKey('color')&&(raw['color'] is! String||!RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(raw['color'] as String)))throw const FormatException('لون عنصر غير صالح');
       if(raw.containsKey('fontSize')&&(raw['fontSize'] is! int||(raw['fontSize'] as int)<8||(raw['fontSize'] as int)>32))throw const FormatException('حجم خط العنصر غير صالح');
@@ -559,7 +559,17 @@ canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)",
       if(raw.containsKey('border')&&(raw['border'] is! int||(raw['border'] as int)<1||(raw['border'] as int)>4))throw const FormatException('حدود غير صالحة');
       final x=raw['x'] as int,y=raw['y'] as int,w=raw['w'] as int,h=raw['h'] as int;
       if(x<0||y<0||w<10||h<15||x+w>100||y+h>100)throw const FormatException('عنصر خارج مساحة التصميم');
-      if(raw['kind']=='text'){
+      if(raw['kind']!='table'&&raw.containsKey('cells')||raw['kind']!='fraction'&&(raw.containsKey('numerator')||raw.containsKey('denominator')))throw const FormatException('خصائص عنصر غير متوافقة');
+      if(raw['kind']=='table'){
+        final cells=raw['cells'];
+        if(cells is! List||cells.isEmpty||cells.length>5||raw.containsKey('text')||raw.containsKey('rowId')||raw.containsKey('fieldId'))throw const FormatException('جدول تصميم غير صالح');
+        final first=cells.first;
+        if(first is! List||first.isEmpty||first.length>5)throw const FormatException('أعمدة جدول غير صالحة');
+        for(final row in cells){if(row is! List||row.length!=first.length||row.any((v)=>v is! String||(v as String).length>80))throw const FormatException('خلايا جدول غير صالحة');}
+      }else if(raw['kind']=='fraction'){
+        for(final k in ['numerator','denominator']){if(raw[k] is! String||(raw[k] as String).trim().isEmpty||(raw[k] as String).length>40)throw const FormatException('كسر غير صالح');}
+        if(raw.containsKey('text')||raw.containsKey('rowId')||raw.containsKey('fieldId'))throw const FormatException('خصائص كسر غير صالحة');
+      }else if(raw['kind']=='text'){
         if(raw['text'] is! String||(raw['text'] as String).length>100||raw.containsKey('rowId')||raw.containsKey('fieldId'))throw const FormatException('نص تصميم غير صالح');
       }else if(raw['kind']=='rectangle'){
         if(raw.containsKey('text')||raw.containsKey('rowId')||raw.containsKey('fieldId'))throw const FormatException('شكل غير صالح');
@@ -584,6 +594,20 @@ canvas_patch('lib/advanced_forms_export.dart',"    doc.addPage(pw.MultiPage(page
         final ci=PrintTemplate.fields(p).indexWhere((f)=>f['id']==b['fieldId']);
         final found=pics.where((item)=>item.media.row==ri+1&&item.media.column==ci&&ri>=0&&ci>=0);
         child=found.isEmpty?pw.Text('الصورة غير متاحة',style:pw.TextStyle(fontSize:9)):pw.Image(pw.MemoryImage(found.first.png),width:w,height:h,fit:pw.BoxFit.contain);
+      }else if(b['kind']=='table'){
+        final cells=(b['cells'] as List).cast<List>();
+        final rowHeight=h/cells.length;
+        final fontSize=math.min((b['fontSize'] as int?)?.toDouble()??n('fontSize'),rowHeight/2);
+        child=pw.Table(border:pw.TableBorder.all(color:color,width:(b['border'] as int? ?? 1).toDouble()),children:[
+          for(final row in cells)pw.TableRow(children:[for(final v in row)pw.Container(height:rowHeight,alignment:pw.Alignment.center,child:pw.Text(v as String,maxLines:1,textAlign:alignment,style:pw.TextStyle(fontSize:fontSize,color:color)))])
+        ]);
+      }else if(b['kind']=='fraction'){
+        final fs=math.min((b['fontSize'] as int?)?.toDouble()??n('fontSize'),h/3);
+        child=pw.Column(mainAxisAlignment:pw.MainAxisAlignment.center,children:[
+          pw.Text(b['numerator'] as String,maxLines:1,style:pw.TextStyle(fontSize:fs,color:color)),
+          pw.Container(width:w,height:1,color:color),
+          pw.Text(b['denominator'] as String,maxLines:1,style:pw.TextStyle(fontSize:fs,color:color)),
+        ]);
       }else if(b['kind']=='rectangle'){
         child=pw.Container(width:w,height:h,decoration:pw.BoxDecoration(border:pw.Border.all(color:color,width:(b['border'] as int? ?? 1).toDouble())));
       }else{
@@ -609,7 +633,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
   void addBlock(String kind,{ReportMedia? media}){
     if(blocks.length>=32)return;
     _edit((){
-      blocks.add(<String,dynamic>{'kind':kind,'x':0,'y':0,'w':40,'h':30,if(kind=='text')'text':'نص جديد',if(media!=null)...{'rowId':AdvancedForms.maps(p['rows'])[media.row-1]['id'],'fieldId':PrintTemplate.fields({...p,'printTemplate':t})[media.column]['id']}});
+      blocks.add(<String,dynamic>{'kind':kind,'x':0,'y':0,'w':40,'h':30,if(kind=='text')'text':'نص جديد',if(kind=='table')'cells':<dynamic>[<String>['عنوان','عنوان'],<String>['','']],if(kind=='fraction')...{'numerator':'١','denominator':'٢'},if(media!=null)...{'rowId':AdvancedForms.maps(p['rows'])[media.row-1]['id'],'fieldId':PrintTemplate.fields({...p,'printTemplate':t})[media.column]['id']}});
       selected=blocks.length-1;
     });
   }
@@ -641,13 +665,39 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
   void duplicateLayer(){
     if(selected<0||selected>=blocks.length||blocks.length>=32)return;
     _edit((){
-      final item=Map<String,dynamic>.from(blocks[selected]);
+      final item=AdvancedForms.copy(blocks[selected]);
       item['x']=((item['x'] as int)+4).clamp(0,100-(item['w'] as int)).toInt();
       item['y']=((item['y'] as int)+4).clamp(0,100-(item['h'] as int)).toInt();
       blocks.insert(selected+1,item);selected++;
     });
   }
-  String blockLabel(Map b)=>switch(b['kind']){'image'=>'صورة','rectangle'=>'إطار','field'=>'حقل مرتبط',_=>b['text']?.toString()??'نص'};
+  String blockLabel(Map b)=>switch(b['kind']){'image'=>'صورة','rectangle'=>'إطار','field'=>'حقل مرتبط','table'=>'جدول حر','fraction'=>'كسر رياضي',_=>b['text']?.toString()??'نص'};
+  Future<void> editTable(Map b)async{
+    final cells=(b['cells'] as List).map((r)=>List<String>.from(r as List)).toList();
+    final result=await showDialog<List<List<String>>>(context:context,builder:(c)=>StatefulBuilder(builder:(c,refresh)=>AlertDialog(
+      title:const Text('تحرير الجدول الحر'),
+      content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Wrap(spacing:4,children:[
+          TextButton(onPressed:cells.length<5?()=>refresh(()=>cells.add(List<String>.filled(cells.first.length,''))):null,child:const Text('+ صف')),
+          TextButton(onPressed:cells.first.length<5?()=>refresh((){for(final row in cells){row.add('');}}):null,child:const Text('+ عمود')),
+          TextButton(onPressed:cells.length>1?()=>refresh(()=>cells.removeLast()):null,child:const Text('− صف')),
+          TextButton(onPressed:cells.first.length>1?()=>refresh((){for(final row in cells){row.removeLast();}}):null,child:const Text('− عمود')),
+        ]),
+        for(var i=0;i<cells.length;i++)for(var j=0;j<cells[i].length;j++)TextFormField(key:ValueKey('cell-$i-$j'),initialValue:cells[i][j],maxLength:80,decoration:InputDecoration(labelText:'الصف '+(i+1).toString()+' / العمود '+(j+1).toString()),onChanged:(v)=>cells[i][j]=v),
+      ]))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,cells),child:const Text('اعتماد الجدول'))],
+    )));
+    if(result!=null&&mounted)_edit(()=>b['cells']=result);
+  }
+  Widget blockPreview(Map b){
+    if(b['kind']=='image')return const Icon(Icons.image_outlined);
+    if(b['kind']=='table')return LayoutBuilder(builder:(c,box){
+      final rows=(b['cells'] as List).cast<List>();
+      return Column(children:[for(final r in rows)Expanded(child:Row(children:[for(final v in r)Expanded(child:Container(decoration:BoxDecoration(border:Border.all(color:Theme.of(c).colorScheme.outline,width:.5)),alignment:Alignment.center,child:Text(v.toString(),style:const TextStyle(fontSize:9),maxLines:1,overflow:TextOverflow.ellipsis)))]))]);
+    });
+    if(b['kind']=='fraction')return Column(mainAxisSize:MainAxisSize.min,children:[Flexible(child:Text(b['numerator'].toString(),maxLines:1,overflow:TextOverflow.ellipsis)),const Divider(height:1),Flexible(child:Text(b['denominator'].toString(),maxLines:1,overflow:TextOverflow.ellipsis))]);
+    return Text(blockLabel(b),maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center);
+  }
   Widget freeCanvas(){
     final chosen=selected>=0&&selected<blocks.length?blocks[selected]:null;
     final a3=p['paper']=='a3',wide=p['landscape']==true;
@@ -687,7 +737,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
                 b['x']=((b['x'] as int)+d.delta.dx*100/width).round().clamp(0,100-(b['w'] as int)).toInt();
                 b['y']=((b['y'] as int)+d.delta.dy*100/height).round().clamp(0,100-(b['h'] as int)).toInt();
               }),
-              child:Container(decoration:BoxDecoration(color:Theme.of(context).colorScheme.secondaryContainer,border:Border.all(color:selected==i?Theme.of(context).colorScheme.primary:Theme.of(context).colorScheme.outline,width:selected==i?2:1)),alignment:Alignment.center,child:blocks[i]['kind']=='image'?const Icon(Icons.image_outlined):Text(blockLabel(blocks[i]),maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center)),
+              child:Container(decoration:BoxDecoration(color:Theme.of(context).colorScheme.secondaryContainer,border:Border.all(color:selected==i?Theme.of(context).colorScheme.primary:Theme.of(context).colorScheme.outline,width:selected==i?2:1)),alignment:Alignment.center,child:blockPreview(blocks[i])),
             ),
           ),
         ]));
@@ -697,6 +747,8 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
         OutlinedButton.icon(onPressed:blocks.length>=32?null:choosePicture,icon:const Icon(Icons.add_photo_alternate_outlined),label:const Text('صورة')),
         OutlinedButton.icon(onPressed:blocks.length>=32?null:chooseField,icon:const Icon(Icons.link),label:const Text('حقل بيانات')),
         OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('rectangle'),icon:const Icon(Icons.crop_square),label:const Text('إطار')),
+        OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('table'),icon:const Icon(Icons.table_chart_outlined),label:const Text('جدول حر')),
+        OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('fraction'),icon:const Icon(Icons.functions),label:const Text('كسر رياضي')),
         if(chosen!=null)OutlinedButton.icon(onPressed:()=>_edit((){blocks.removeAt(selected);selected=-1;}),icon:const Icon(Icons.delete_outline),label:const Text('حذف العنصر')),
       ]),
       if(blocks.isNotEmpty)Wrap(spacing:6,runSpacing:6,children:[
@@ -709,6 +761,12 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
       ]),
       if(chosen!=null)...[
         if(chosen['kind']=='text')TextFormField(key:ObjectKey(chosen),initialValue:chosen['text'] as String,maxLength:100,onChanged:(v)=>_edit(()=>chosen['text']=v)),
+        if(chosen['kind']=='table')FilledButton.tonalIcon(onPressed:()=>editTable(chosen),icon:const Icon(Icons.table_chart),label:const Text('تحرير خلايا الجدول')),
+        if(chosen['kind']=='fraction')...[
+          TextFormField(key:ValueKey('numerator-$selected'),initialValue:chosen['numerator'] as String,maxLength:40,decoration:const InputDecoration(labelText:'البسط'),onChanged:(v)=>_edit(()=>chosen['numerator']=v)),
+          TextFormField(key:ValueKey('denominator-$selected'),initialValue:chosen['denominator'] as String,maxLength:40,decoration:const InputDecoration(labelText:'المقام'),onChanged:(v)=>_edit(()=>chosen['denominator']=v)),
+          Wrap(spacing:4,children:[for(final symbol in ['×','÷','+','−','√','²','³','π','≤','≥','≠','٪'])ActionChip(label:Text(symbol),onPressed:(){final old=chosen['numerator'] as String;if(old.length<40)_edit(()=>chosen['numerator']=old+symbol);})]),
+        ],
         DropdownButtonFormField<String>(key:ValueKey('align-'+selected.toString()),initialValue:(chosen['align'] as String?)??'center',decoration:const InputDecoration(labelText:'محاذاة النص'),items:const [DropdownMenuItem(value:'right',child:Text('يمين')),DropdownMenuItem(value:'center',child:Text('وسط')),DropdownMenuItem(value:'left',child:Text('يسار'))],onChanged:(v){if(v!=null)_edit(()=>chosen['align']=v);}),
         ListTile(title:const Text('حجم خط العنصر'),subtitle:Slider(value:((chosen['fontSize'] as int?)??10).toDouble(),min:8,max:32,divisions:24,onChanged:(v)=>_edit(()=>chosen['fontSize']=v.round()))),
         if(chosen['kind']=='rectangle')ListTile(title:const Text('سمك الإطار'),subtitle:Slider(value:((chosen['border'] as int?)??1).toDouble(),min:1,max:4,divisions:3,onChanged:(v)=>_edit(()=>chosen['border']=v.round()))),
@@ -758,6 +816,7 @@ print('Studio: bounded positioned PDF header canvas integrated with actual expor
 # Repetition of the free canvas is PDF-only; Office places it once.
 canvas_patch('lib/advanced_forms_export.dart',"  static Uint8List word(Map p){", """  static String canvasText(Map p,Map block){
     if(block['kind']=='text')return block['text'] as String;
+    if(block['kind']=='fraction')return (block['numerator'] as String)+' / '+(block['denominator'] as String);
     final rows=AdvancedForms.maps(p['rows']).where((r)=>r['id']==block['rowId']);
     final fields=PrintTemplate.fields(p).where((f)=>f['id']==block['fieldId']&&!['image','file','attachment'].contains(f['type']));
     if(rows.isEmpty||fields.isEmpty)return 'الحقل غير متاح';
@@ -789,6 +848,14 @@ canvas_patch('lib/advanced_forms_export.dart',"    final body=StringBuffer();bod
           mediaFiles['word/media/canvas$id.png']=pics[pic].png;
           imageRels.write('<Relationship Id="rId$id" Type="$_office/image" Target="media/canvas$id.png"/>');
           out.write('<v:imagedata r:id="rId$id"/>');
+        }else if(b['kind']=='table'){
+          final cells=(b['cells'] as List).cast<List>();
+          final rowHeight=(h*20/cells.length).floor(),cw=(w*20/cells.first.length).floor();
+          out.write('<v:textbox inset="0,0,0,0"><w:txbxContent><w:tbl><w:tblPr><w:tblW w:w="${(w*20).floor()}" w:type="dxa"/><w:tblBorders>$borders</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${List.filled(cells.first.length,'<w:gridCol w:w="$cw"/>').join()}</w:tblGrid>');
+          for(final row in cells){out.write('<w:tr><w:trPr><w:trHeight w:val="$rowHeight" w:hRule="exact"/></w:trPr>');for(final v in row){out.write('<w:tc><w:tcPr><w:tcW w:w="$cw" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:bidi/><w:jc w:val="${canvasAlignment(b)}"/></w:pPr>${run(v as String,(b['fontSize'] as int?)??t['fontSize'] as int,color)}</w:p></w:tc>');}out.write('</w:tr>');}
+          out.write('</w:tbl><w:p/></w:txbxContent></v:textbox>');
+        }else if(b['kind']=='fraction'){
+          out.write('<v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:pPr><w:jc w:val="center"/></w:pPr><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:f><m:num><m:r><m:t>${xml(b['numerator'] as String)}</m:t></m:r></m:num><m:den><m:r><m:t>${xml(b['denominator'] as String)}</m:t></m:r></m:den></m:f></m:oMath></w:p></w:txbxContent></v:textbox>');
         }else if(!rect){
           final content=b['kind']=='image'?'الصورة غير متاحة':canvasText(p,b);
           out.write('<v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:pPr><w:bidi/><w:jc w:val="${canvasAlignment(b)}"/></w:pPr>${run(content,(b['fontSize'] as int?)??t['fontSize'] as int,color)}</w:p></w:txbxContent></v:textbox>');
@@ -805,9 +872,25 @@ canvas_patch('lib/advanced_forms_export.dart',"final rows=[[ '${p['heading']}'],
     final rows=[if(reserve==1)<String>[],[ '${p['heading']}'],if(t['subtitle']!='') ['${t['subtitle']}'],...table(p)];final header=(t['subtitle']==''?1:2)+reserve;""")
 canvas_patch('lib/advanced_forms_export.dart',"${i<header?(t['headingSize'] as int)+8:math.max((t['rowHeight'] as int).toDouble(),heights[i]??0.0)}","${reserve==1&&i==0?canvasHeight:i<header?(t['headingSize'] as int)+8:math.max((t['rowHeight'] as int).toDouble(),heights[i]??0.0)}")
 canvas_patch('lib/advanced_forms_export.dart',"    if(pics.isNotEmpty){mediaFiles['xl/drawings/drawing1.xml']", """    final sheetWidth=widths.fold<int>(0,(a,b)=>a+b)*31.5;
-    for(var i=0;i<blocks.length;i++){
-      final b=blocks[i],id=1000+i;
-      double part(String k)=>(b[k] as int)/100;
+    final expanded=<Map>[];
+    for(final b in blocks){
+      if(b['kind']=='table'){
+        final cells=(b['cells'] as List).cast<List>(),nr=cells.length,nc=cells.first.length;
+        final x=b['x'] as int,y=b['y'] as int,w=b['w'] as int,h=b['h'] as int;
+        for(var ri=0;ri<nr;ri++){for(var ci=0;ci<nc;ci++){
+          final l=x+w*ci/nc,top=y+h*ri/nr,right=x+w*(ci+1)/nc,bottom=y+h*(ri+1)/nr;
+          expanded.add({...b,'kind':'tableCell','x':l,'y':top,'w':right-l,'h':bottom-top,'text':cells[ri][ci]});
+        }}
+      }else if(b['kind']=='fraction'){
+        final x=b['x'] as int,y=b['y'] as int,w=b['w'] as int,h=b['h'] as int;
+        expanded.add({...b,'kind':'text','text':b['numerator'],'h':h/2});
+        expanded.add({...b,'kind':'rectangle','x':x,'y':y+h/2,'w':w,'h':0.2});
+        expanded.add({...b,'kind':'text','text':b['denominator'],'y':y+h/2,'h':h/2});
+      }else{expanded.add(b);}
+    }
+    for(var i=0;i<expanded.length;i++){
+      final b=expanded[i],id=1000+i;
+      double part(String k)=>(b[k] as num)/100;
       final x=(sheetWidth*part('x')*12700).round(),y=(canvasHeight*part('y')*12700).round();
       final cx=(sheetWidth*part('w')*12700).round(),cy=(canvasHeight*part('h')*12700).round();
       final color=canvasColor(t,b),rect=b['kind']=='rectangle';
@@ -819,8 +902,8 @@ canvas_patch('lib/advanced_forms_export.dart',"    if(pics.isNotEmpty){mediaFile
         anchors.write('<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="$id" name="Canvas $id"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId$id"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>');
       }else{
         final alignment=switch(canvasAlignment(b)){'left'=>'l','right'=>'r',_=>'ctr'};
-        final content=b['kind']=='image'?'الصورة غير متاحة':rect?'':canvasText(p,b);
-        final line=rect?'<a:ln w="${((b['border'] as int?)??1)*12700}"><a:solidFill><a:srgbClr val="$color"/></a:solidFill></a:ln>':'<a:ln><a:noFill/></a:ln>';
+        final content=b['kind']=='image'?'الصورة غير متاحة':rect?'':b['kind']=='tableCell'?b['text'] as String:canvasText(p,b);
+        final line=rect||b['kind']=='tableCell'?'<a:ln w="${((b['border'] as int?)??1)*12700}"><a:solidFill><a:srgbClr val="$color"/></a:solidFill></a:ln>':'<a:ln><a:noFill/></a:ln>';
         anchors.write('<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="$id" name="Canvas $id"/><xdr:cNvSpPr txBox="${rect?0:1}"/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/>$line</xdr:spPr><xdr:txBody><a:bodyPr wrap="square" anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="$alignment" rtl="1"/><a:r><a:rPr lang="ar-IQ" sz="${((b['fontSize'] as int?)??t['fontSize'] as int)*100}"><a:solidFill><a:srgbClr val="$color"/></a:solidFill><a:latin typeface="${xml(t['font'] as String)}"/><a:cs typeface="${xml(t['font'] as String)}"/></a:rPr><a:t>${xml(content)}</a:t></a:r></a:p></xdr:txBody></xdr:sp>');
       }
       anchors.write('<xdr:clientData/></xdr:oneCellAnchor>');
@@ -2424,3 +2507,29 @@ s=s[:start]+"""      await tester.runAsync(()async{
 """+s[end:]
 p.write_text(s,encoding='utf-8')
 print('Studio: production route regression now exercises the real source control, live property panel and save transaction.')
+
+
+# Structural regressions: editable table cells, Office Math and DrawingML,
+# no overlapping or ragged free tables accepted. PDF is generated as well.
+canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do not embed images silently'", """ test('free tables and stacked fractions reach real exports',()async{
+ final p=mediaPage(),t=p['printTemplate'] as Map;
+ t['canvasHeight']=120;
+ t['canvas']=[
+   {'kind':'table','x':0,'y':0,'w':60,'h':100,'cells':[['A','B'],['C','D']]},
+   {'kind':'fraction','x':60,'y':0,'w':40,'h':60,'numerator':'3','denominator':'4'},
+ ];
+ final word=ZipDecoder().decodeBytes(AdvancedFormsExport.word(p));
+ final xlsx=ZipDecoder().decodeBytes(AdvancedFormsExport.excel(p));
+ final w=XmlDocument.parse(utf8.decode(word.files.firstWhere((f)=>f.name=='word/document.xml').content as List<int>));
+ expect(w.descendants.whereType<XmlElement>().where((e)=>e.name.local=='tbl').length,2);
+ expect(w.descendants.whereType<XmlElement>().where((e)=>e.name.local=='f').length,1);
+ final x=XmlDocument.parse(utf8.decode(xlsx.files.firstWhere((f)=>f.name=='xl/drawings/drawing1.xml').content as List<int>));
+ expect(x.descendants.whereType<XmlElement>().where((e)=>e.name.local=='sp').length,7);
+ expect(x.innerText,contains('A'));expect(x.innerText,contains('D'));
+ final pdf=await AdvancedFormsExport.pdf(p);
+ expect(ascii.decode(pdf.take(4).toList()),'%PDF');
+ (t['canvas'] as List).first['cells']=[['A'],['B','C']];
+ expect(()=>AdvancedFormsExport.word(p),throwsFormatException);
+ });
+ test('old profiles do not embed images silently'""")
+print('Studio: free tables and structured fractions integrated with native PDF, Word and Excel exporters.')
