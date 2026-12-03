@@ -1892,3 +1892,227 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: original Sajli grade engine and annual report now consume explicit absence/exemption and threshold policy, with live isolated test.')
+
+
+# Unified live original-screen appearance workspace. Retain the native
+# Navigator and form state while changing general properties or individual
+# controls. The synthetic demo card is not rendered for any of the eight scopes.
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"class NativeElementScope extends InheritedNotifier<NativeElementController>{","""class LiveDesignScope extends InheritedNotifier<ValueNotifier<bool>>{
+  const LiveDesignScope({super.key,required ValueNotifier<bool> changes,required super.child}):super(notifier:changes);
+  static bool? dark(BuildContext context)=>context.dependOnInheritedWidgetOfExactType<LiveDesignScope>()?.notifier?.value;
+}
+
+class NativeElementScope extends InheritedNotifier<NativeElementController>{""")
+# Use a ChangeNotifier that emits even when the brightness hasn't changed.
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"class LiveDesignScope extends InheritedNotifier<ValueNotifier<bool>>{","""class LiveDesignChanges extends ValueNotifier<bool>{
+  LiveDesignChanges(super.value);
+  void refresh()=>notifyListeners();
+}
+class LiveDesignScope extends InheritedNotifier<ValueNotifier<bool>>{""")
+# Keep one section-local preview state; all five embedded MaterialApp roots
+# subscribe to the same appearance change notification. No key/reset trick.
+canvas_patch('lib/native_preview/qawaemi/main.dart',"themeMode:themeOverride??(darkOverride==null?mode:(darkOverride!?ThemeMode.dark:ThemeMode.light))","themeMode:themeOverride??((LiveDesignScope.dark(_)??darkOverride)==null?mode:((LiveDesignScope.dark(_)??darkOverride)==true?ThemeMode.dark:ThemeMode.light))".replace('LiveDesignScope.dark(_)','LiveDesignScope.dark(context)'))
+# The original ExamApp uses a ValueListenableBuilder; dependency belongs
+# to its own context, which also causes it to rebuild on appearance updates.
+canvas_patch('lib/native_preview/qawaemi/main.dart',"builder:(_,mode,__)=>MaterialApp(","builder:(context,mode,__)=>MaterialApp(")
+canvas_patch('lib/native_preview/asilati/main.dart',"themeMode:(widget.darkOverride??(widget.store.data['dark']==true))?ThemeMode.dark:ThemeMode.light","themeMode:(LiveDesignScope.dark(c)??widget.darkOverride??(widget.store.data['dark']==true))?ThemeMode.dark:ThemeMode.light")
+canvas_patch('lib/native_preview/khattati/planner.dart',"themeMode: (widget.darkOverride??(state['dark'] == true)) ? ThemeMode.dark : ThemeMode.light","themeMode: (LiveDesignScope.dark(context)??widget.darkOverride??(state['dark'] == true)) ? ThemeMode.dark : ThemeMode.light")
+# Sajli and library compute a single theme in build. Their root build must
+# depend on the inherited notifier even when the day/night setting is unchanged.
+def live_root(name,old,new):
+    p=root/name;s=p.read_text(encoding='utf-8')
+    assert s.count(old)==1,'Live design root anchor '+name
+    if "import 'package:madrasati_cards/native_element.dart';" not in s:
+        s=s.replace("import 'package:flutter/material.dart';","import 'package:flutter/material.dart';\nimport 'package:madrasati_cards/native_element.dart';",1)
+    p.write_text(s.replace(old,new,1),encoding='utf-8')
+live_root('preview_modules/sajli/lib/main.dart',"      widget.darkOverride ??","      LiveDesignScope.dark(context) ?? widget.darkOverride ??")
+# Read brightness from the inherited scope at build time, not in initState.
+live_root('preview_modules/library/lib/user/user_library_app.dart',"  bool get _dark => widget.darkOverride ?? _storedDark;","  bool? liveDark;\n  bool get _dark => liveDark ?? widget.darkOverride ?? _storedDark;")
+canvas_patch('preview_modules/library/lib/user/user_library_app.dart',"    final theme = ThemeData(","    liveDark=LiveDesignScope.dark(context);\n    final theme = ThemeData(")
+# Ensure all roots that now depend on LiveDesignScope have its import.
+for name in ['lib/native_preview/qawaemi/main.dart','lib/native_preview/asilati/main.dart','lib/native_preview/khattati/planner.dart']:
+    p=root/name;s=p.read_text(encoding='utf-8')
+    if "import 'package:madrasati_cards/native_element.dart';" not in s:
+        assert s.count("import 'package:flutter/material.dart';")==1
+        p.write_text(s.replace("import 'package:flutter/material.dart';","import 'package:flutter/material.dart';\nimport 'package:madrasati_cards/native_element.dart';",1),encoding='utf-8')
+
+# The shared preview uses a getter for live theme metadata rather than the
+# stale map captured during async catalog loading.
+canvas_patch('lib/native_preview/native_section.dart',"this.sharedEditor});","this.sharedEditor,this.liveAppearance,this.designWorkspace=false,this.onDesignPanel});")
+canvas_patch('lib/native_preview/native_section.dart',"  final NativeElementController? sharedEditor;","""  final NativeElementController? sharedEditor;
+  final Map<String,dynamic> Function()? liveAppearance;
+  final bool designWorkspace;
+  final VoidCallback? onDesignPanel;
+  Map<String,dynamic> get currentAppearance=>liveAppearance?.call()??appearance;""")
+# Actual navigation can still execute original callbacks; the editing mode
+# is not turned on by force when browsing a nested tool.
+p=root/'lib/native_preview/native_section.dart'
+s=p.read_text(encoding='utf-8')
+s=s.replace("AppearanceDesign.theme(redesigned,widget.appearance,widget.scope)","AppearanceDesign.theme(redesigned,widget.currentAppearance,widget.scope)")
+s=s.replace("AppearanceDesign.component(widget.appearance,'records','typography')","AppearanceDesign.component(widget.currentAppearance,'records','typography')")
+s=s.replace("appearance:widget.appearance,sharedEditor:editor","appearance:widget.appearance,liveAppearance:widget.liveAppearance,sharedEditor:editor")
+# The three root widgets without a MaterialApp inherit this actual theme.
+s=s.replace("return snapshot.data!;","return Theme(data:AppearanceDesign.theme(Theme.of(context),widget.currentAppearance,widget.scope),child:snapshot.data!);")
+# Don't let native nested pop accidentally exit the outer draft workspace.
+s=s.replace("appBar:AppBar(title:Text(NativeActions.targets[","appBar:AppBar(automaticallyImplyLeading:!widget.designWorkspace,title:Text(NativeActions.targets[")
+s=s.replace("IconButton(tooltip:'إغلاق المعاينة',onPressed:()=>Navigator.of(context).pop(),icon:const Icon(Icons.close))","if(!widget.designWorkspace)IconButton(tooltip:'إغلاق المعاينة',onPressed:()=>Navigator.of(context).pop(),icon:const Icon(Icons.close))")
+# The existing edit-mode/undo/index strip is replaced only in the embedded
+# workspace. Read-only previews and all current route tests retain their UI.
+assert "widget.currentAppearance" in s and "automaticallyImplyLeading:!widget.designWorkspace" in s
+p.write_text(s,encoding='utf-8')
+
+# A full-document appearance editor remains the transaction owner.
+# One persistent live preview sits above a collapsible color-coded control
+# sheet. The original home card configuration keeps its existing editor.
+canvas_patch('lib/appearance_editor.dart',"import 'preview_design_tokens.dart';","import 'preview_design_tokens.dart';\nimport 'native_preview/native_section.dart';\nimport 'package:madrasati_cards/native_element.dart';")
+canvas_patch('lib/appearance_editor.dart',"required this.scope});","required this.scope,this.repo='',this.branch='main'});")
+canvas_patch('lib/appearance_editor.dart',"  final String scope;","  final String scope,repo,branch;")
+canvas_patch('lib/appearance_editor.dart',"  int sampleDestination=0;","""  int sampleDestination=0;
+  bool panel=true;
+  late final LiveDesignChanges live=LiveDesignChanges(dark);
+  bool get native=>DesignContract.nativeTargets.contains(widget.scope);
+  late final Map<String,dynamic> sectionSettings=AppearanceDesign.clone((widget.document['sections'] as Map?)?[widget.scope] as Map? ?? {});
+  late final Map<String,dynamic> sectionTree=AppearanceDesign.clone(widget.document['sections'] as Map? ?? {});
+  late final Widget nativePreview=NativeSectionPreview(
+    scope:widget.scope,settings:sectionSettings,sections:sectionTree,dark:dark,repo:widget.repo,branch:widget.branch,
+    appearance:profile,liveAppearance:()=>profile,designWorkspace:true,
+    elementAppearance:individual,onElementAppearanceChanged:changeElements,
+  );
+  void changeElements(Map<String,dynamic> next){
+    final checked=AppearanceDesign.readElements(next);
+    change(()=>doc['elementAppearance']=checked);
+  }
+  @override void dispose(){live.dispose();super.dispose();}
+  Color get sectionColor=>const {'schedule':Color(0xff356bd3),'records':Color(0xff168d73),'library':Color(0xffa66e20),'lists':Color(0xff8056c5),'questions':Color(0xffb74772),'khattati':Color(0xff168391),'notifications':Color(0xffb65e2c),'schoolTools':Color(0xff547eab)}[widget.scope]??const Color(0xff176b59);
+  static const controlIcons={'button':Icons.touch_app_outlined,'input':Icons.edit_note,'dropdown':Icons.arrow_drop_down_circle_outlined,'dialog':Icons.chat_bubble_outline,'appBar':Icons.web_asset_outlined,'navigation':Icons.space_dashboard_outlined,'drawer':Icons.menu_open,'typography':Icons.text_fields,'card':Icons.dashboard_outlined};
+  static const controlColors=[Color(0xff356bd3),Color(0xff168d73),Color(0xff8056c5),Color(0xffb74772),Color(0xffa66e20),Color(0xff168391),Color(0xffb65e2c),Color(0xff547eab),Color(0xff176b59)];
+  void changeBrightness(){
+    setState(()=>dark=!dark);
+    live.value=dark;
+  }
+  void notifyLive(){if(native)live.refresh();}
+""")
+canvas_patch('lib/appearance_editor.dart',"void change(VoidCallback f){setState((){undo.add(jsonEncode(doc));if(undo.length>100)undo.removeAt(0);redo.clear();f();});}","void change(VoidCallback f){setState((){undo.add(jsonEncode(doc));if(undo.length>100)undo.removeAt(0);redo.clear();f();});notifyLive();}")
+canvas_patch('lib/appearance_editor.dart',"doc=Map<String,dynamic>.from(jsonDecode(from.removeLast()) as Map);});}","doc=Map<String,dynamic>.from(jsonDecode(from.removeLast()) as Map);});notifyLive();}")
+# The original per-element editor has its own undo history. Synchronize
+# the controller after the document-level undo so no stale overrides survive.
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"  Map<String,dynamic> get snapshot=>_copy(_styles);","""  Map<String,dynamic> get snapshot=>_copy(_styles);
+  void syncExternal(Map<String,dynamic> incoming){
+    if(jsonEncode(incoming)==jsonEncode(_styles))return;
+    _styles=_copy(incoming);_undo.clear();_redo.clear();notifyListeners();
+  }""")
+canvas_patch('lib/native_preview/native_section.dart',"this.designWorkspace=false,this.onDesignPanel});","this.designWorkspace=false,this.onDesignPanel,this.liveElements});")
+canvas_patch('lib/native_preview/native_section.dart',"  final VoidCallback? onDesignPanel;","  final VoidCallback? onDesignPanel;\n  final Map<String,dynamic> Function()? liveElements;")
+# Sync when live changes reach the controller, after this frame, not during
+# build. NativeElementController's own history remains coherent.
+canvas_patch('lib/native_preview/native_section.dart',"  @override Widget build(BuildContext context)=>NativeElementScope(controller:editor,child:Scaffold(","""  @override Widget build(BuildContext context){
+    LiveDesignScope.dark(context);
+    if(widget.liveElements!=null&&widget.sharedEditor==null){
+      WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)editor.syncExternal(widget.liveElements!());});
+    }
+    return NativeElementScope(controller:editor,child:Scaffold(""")
+p=root/'lib/native_preview/native_section.dart'
+s=p.read_text(encoding='utf-8')
+assert s.endswith("  ));\n}\n")
+p.write_text(s[:-len("  ));\n}\n")]+"  ));\n  }\n}\n",encoding='utf-8')
+canvas_patch('lib/appearance_editor.dart',"elementAppearance:individual,onElementAppearanceChanged:changeElements,","elementAppearance:individual,liveElements:()=>individual,onElementAppearanceChanged:changeElements,")
+# General card theme properties are applied to actual Card widgets, not
+# solely to the older manager-created PreviewStyledCard.
+canvas_patch('lib/appearance_design.dart',"    final navForeground=foreground(n),navIcon=number(n,'iconSize');","""    final navForeground=foreground(n),navIcon=number(n,'iconSize');
+    final card=component(profile,scope,'card');
+    final cardShape=RoundedRectangleBorder(borderRadius:BorderRadius.circular(number(card,'radius')??20),side:BorderSide(color:color(card,'border')??Colors.transparent,width:number(card,'borderWidth')??1));""")
+canvas_patch('lib/appearance_design.dart',"    return base.copyWith(\n      filledButtonTheme:","""    return base.copyWith(
+      cardTheme:card.isEmpty?null:base.cardTheme.copyWith(color:color(card,'background'),shape:cardShape,elevation:number(card,'blur')==null?null:(number(card,'blur')!/4).clamp(0,10).toDouble(),shadowColor:color(card,'shadow'),margin:number(card,'margin')==null?null:EdgeInsets.all(number(card,'margin')!)),
+      filledButtonTheme:""")
+# All section controls are grouped into a real, colorful toolbar. The
+# existing control methods, clipboard, icon search and ordering are reused.
+canvas_patch('lib/appearance_editor.dart',"  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('التصميم')","""  Widget propertyPanel(){
+    final selected=element==null?part:'element:$element';
+    return ListView(padding:const EdgeInsets.fromLTRB(12,6,12,12),children:[
+      Row(children:[Icon(Icons.palette_outlined,color:sectionColor),const SizedBox(width:8),Expanded(child:Text('خصائص التصميم',style:Theme.of(context).textTheme.titleMedium)),IconButton(tooltip:'طي لوحة الخصائص',onPressed:()=>setState(()=>panel=false),icon:const Icon(Icons.expand_more))]),
+      Wrap(spacing:7,runSpacing:6,children:[for(final entry in AppearanceDesign.components.entries)
+        ChoiceChip(
+          avatar:Icon(controlIcons[entry.key],size:17,color:element==null&&part==entry.key?Colors.white:controlColors[AppearanceDesign.components.keys.toList().indexOf(entry.key)]),
+          selected:element==null&&part==entry.key,label:Text(entry.value,style:TextStyle(color:element==null&&part==entry.key?Colors.white:null)),
+          selectedColor:controlColors[AppearanceDesign.components.keys.toList().indexOf(entry.key)],showCheckmark:false,
+          onSelected:(_)=>setState((){part=entry.key;element=null;}),
+        )]),
+      if(cards.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:DropdownButtonFormField<String>(key:ValueKey(selected),initialValue:element==null?'':element,decoration:const InputDecoration(labelText:'بطاقات القسم المخصصة'),isExpanded:true,items:[const DropdownMenuItem(value:'',child:Text('خصائص المجموعة')),for(final c in cards)DropdownMenuItem(value:c['id'] as String,child:Text(c['title'].toString()))],onChanged:(v)=>setState((){element=v==null||v.isEmpty?null:v;if(element!=null)part='card';}))),
+      Card(color:Color.alphaBlend(sectionColor.withValues(alpha:.10),Theme.of(context).colorScheme.surface),child:Padding(padding:const EdgeInsets.all(8),child:Wrap(spacing:6,runSpacing:6,children:[
+        OutlinedButton.icon(onPressed:(){clipboard=AppearanceDesign.clone(values);clipboardType=type;clipboardIdentity=element==null?null:AppearanceDesign.cardStyle(allCards.firstWhere((c)=>c['id']==element));setState((){});},icon:const Icon(Icons.copy),label:const Text('نسخ')),
+        OutlinedButton.icon(onPressed:clipboard==null||clipboardType!=type?null:(){setValues(AppearanceDesign.clone(clipboard!));if(element!=null&&clipboardIdentity!=null)pasteIdentity();},icon:const Icon(Icons.paste),label:const Text('لصق')),
+        OutlinedButton.icon(onPressed:()=>setValues({}),icon:const Icon(Icons.restore),label:const Text('استعادة الأصل')),
+        if(element!=null)OutlinedButton(onPressed:()=>change((){final c=allCards.firstWhere((c)=>c['id']==element);final old=AppearanceDesign.readOrigins(doc['appearanceOrigins'])[element];if(old is Map)AppearanceDesign.applyCardStyle(c,old);}),child:const Text('استعادة الهوية')),
+      ]))),
+      for(final k in AppearanceDesign.fields[type]!)Card(margin:const EdgeInsets.only(bottom:6),color:Theme.of(context).colorScheme.surfaceContainerLow,child:control(k)),
+      if(element!=null)iconLibrary(),
+      if(part=='drawer'&&element==null)reorder(true),
+      if(part=='card'&&element==null)reorder(false),
+    ]);
+  }
+  Widget nativeDesign(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:Text('Studio • ${targetLabels[widget.scope]??widget.scope}',maxLines:1,overflow:TextOverflow.ellipsis),actions:[
+      IconButton(tooltip:'تراجع عن تعديل التصميم',onPressed:undo.isEmpty?null:()=>history(true),icon:const Icon(Icons.undo)),
+      IconButton(tooltip:'إعادة تعديل التصميم',onPressed:redo.isEmpty?null:()=>history(false),icon:const Icon(Icons.redo)),
+      IconButton(tooltip:'تبديل إضاءة المعاينة',onPressed:changeBrightness,icon:const Icon(Icons.contrast)),
+    ]),
+    body:Column(children:[
+      Material(color:Color.alphaBlend(sectionColor.withValues(alpha:.15),Theme.of(context).colorScheme.surface),child:Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:7),child:Row(children:[
+        Icon(Icons.dashboard_customize,color:sectionColor),const SizedBox(width:8),const Expanded(child:Text('الشاشة الأصلية • اختر عناصرها مباشرة',maxLines:2)),TextButton.icon(onPressed:()=>setState(()=>panel=!panel),icon:Icon(panel?Icons.fullscreen:Icons.tune),label:Text(panel?'ملء الشاشة':'الخصائص')),
+      ]))),
+      Expanded(flex:panel?5:10,child:LiveDesignScope(changes:live,child:Builder(builder:(context){
+        final darkNow=LiveDesignScope.dark(context)??dark;
+        final base=ThemeData(useMaterial3:true,colorScheme:ColorScheme.fromSeed(seedColor:sectionColor,brightness:darkNow?Brightness.dark:Brightness.light));
+        return Theme(data:base,child:nativePreview);
+      }))),
+      if(panel)...[const Divider(height:1),Expanded(flex:5,child:propertyPanel())],
+    ]),
+    bottomNavigationBar:SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(12,4,12,8),child:FilledButton.icon(onPressed:save,icon:const Icon(Icons.save),label:const Text('حفظ تصميم القسم في المسودة')))),
+  );
+  @override Widget build(BuildContext context)=>native?nativeDesign(context):Scaffold(appBar:AppBar(title:const Text('التصميم')""")
+# Do not open the generic sample page from either parent entry point.
+canvas_patch('lib/section_preview.dart',"AppearanceEditor(document:document,scope:scope)","AppearanceEditor(document:document,scope:scope,repo:widget.repo,branch:widget.branch)")
+canvas_patch('lib/studio.dart',"AppearanceEditor(document:copyMap(jsonDecode(before) as Map),scope:scope)","AppearanceEditor(document:copyMap(jsonDecode(before) as Map),scope:scope,repo:widget.repo,branch:widget.branch)")
+canvas_patch('lib/section_preview.dart',"StudioTile(title:'التصميم المتقدم',icon:Icons.palette_outlined","StudioTile(title:'تصميم القسم مباشرة',icon:Icons.palette_outlined")
+canvas_patch('lib/studio.dart',"title:'محرر التصميم المتقدم',subtitle:'الأبعاد والخطوط والمظهر والأيقونات والتراجع'","title:scope=='home'?'محرر التصميم المتقدم':'تصميم القسم الأصلي مباشرة',subtitle:'تحرير العنصر الحقيقي والخصائص العامة مع حفظ المسودة'")
+# No separate duplicate edit-enabled preview in the section landing page.
+# The read-only route is still accessible in view mode.
+canvas_patch('lib/section_preview.dart',"if(settings['native']!=false&&(!widget.allowEditing||!['schedule','notifications'].contains(scope)))StudioActionCard","if(settings['native']!=false&&!widget.allowEditing)StudioActionCard")
+(root/'test/live_design_contract_test.dart').write_text("""import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_cards/native_element.dart';
+import '../lib/appearance_design.dart';
+
+void main(){
+  testWidgets('live theme changes preserve mounted native field state',(t)async{
+    final changes=LiveDesignChanges(false);
+    final controller=NativeElementController({},onChanged:(_){});
+    final profile=<String,dynamic>{};
+    await t.pumpWidget(MaterialApp(home:LiveDesignScope(changes:changes,child:Builder(builder:(c){
+      final dark=LiveDesignScope.dark(c)!;
+      return Theme(data:AppearanceDesign.theme(ThemeData(brightness:dark?Brightness.dark:Brightness.light),profile,'schedule'),child:NativeElementScope(controller:controller,child:const Scaffold(body:NativeElement(id:'native/schedule/live_field',title:'حقل حقيقي',longPress:false,child:TextField()))));
+    }))));
+    await t.enterText(find.byType(TextField),'نص أصلي');
+    final state=t.state(find.byType(TextField));
+    profile['schedule']={'input':{'background':'#356BD3'}};
+    changes.refresh();await t.pumpAndSettle();
+    expect(t.state(find.byType(TextField)),same(state));
+    expect(t.widget<EditableText>(find.byType(EditableText)).controller.text,'نص أصلي');
+    changes.value=true;await t.pumpAndSettle();
+    expect(t.state(find.byType(TextField)),same(state));
+    expect(t.takeException(),isNull);
+    await t.pumpWidget(const SizedBox.shrink());changes.dispose();controller.dispose();
+  });
+  test('external draft history restores native element styles without extra writes',(){
+    var writes=0;
+    final c=NativeElementController({},onChanged:(_)=>writes++);
+    c.setStyle('native/records/name',{'background':'#356BD3'});
+    expect(writes,1);expect(c.canUndo,true);
+    c.syncExternal({});
+    expect(c.style('native/records/name'),isEmpty);
+    expect(c.canUndo,false);expect(writes,1);
+    c.dispose();
+  });
+}
+""",encoding='utf-8')
+print('Studio: eight original-screen live design workspaces and unified draft appearance controls integrated.')
