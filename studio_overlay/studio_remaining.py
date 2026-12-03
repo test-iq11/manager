@@ -4395,7 +4395,13 @@ canvas_patch('lib/print_media.dart',"""  static List<ReportMedia> read(Map page)
     final matching=fields.where((f)=>f['id']==block['fieldId']);
     if(matching.isEmpty)return null;
     final field=matching.first;
-    if(field['hidden']==true||PrintTemplate.column(template,field)['hide']==true)return null;
+    // Older profiles omit columns; use the same empty-column default as
+    // PrintTemplate.read without validating unrelated in-progress canvas edits.
+    final columns=template['columns']??PrintTemplate.defaults['columns'];
+    if(columns is! Map)return null;
+    final column=columns[field['id']];
+    if(column!=null&&column is! Map)return null;
+    if(field['hidden']==true||column is Map&&column['hide']!=false)return null;
     final rows=AdvancedForms.maps(page['rows']).where((r)=>r['id']==block['rowId']);
     if(rows.isEmpty)return null;
     final values=rows.first['values'] as Map;
@@ -4442,6 +4448,11 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
    expect(ReportMedia.canvasValue(p,t,{...picture,'fieldId':'hidden_photo'}),isNull);
    expect(ReportMedia.canvasImage(ReportMedia.canvasValue(p,t,{...picture,'fieldId':'file_data'})),isNull);
    expect(ReportMedia.canvasValue(p,{...t,'includeImages':false},picture),isNull);
+   expect(ReportMedia.canvasValue(p,{},picture),isNull);
+   expect(ReportMedia.canvasImage(ReportMedia.canvasValue(p,{'includeImages':true},picture)),isNotNull);
+   expect(ReportMedia.canvasValue(p,{'includeImages':true,'columns':false},picture),isNull);
+   expect(ReportMedia.canvasValue(p,{'includeImages':true,'columns':{'photo':{'hide':true}}},picture),isNull);
+   expect(ReportMedia.canvasValue(p,{'includeImages':true,'columns':{'photo':{}}},picture),isNull);
    expect(ReportMedia.canvasValue(p,{...t,'columns':{'photo':{'width':3,'label':'','hide':true}}},picture),isNull);
    (p['fields'] as List).add({'id':'label','label':'الاسم','type':'text','required':false,'hidden':false});
    ((p['rows'] as List).first['values'] as Map)['label']='قيمة فعلية';
