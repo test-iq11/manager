@@ -1192,7 +1192,11 @@ bool possiblePageObstruction(Uint8List pixels,int w,int h,{Uint8List? skinMask})
   final area=(r-l+1)*(b-t+1),visited=Uint8List(w*h);
   final band=math.max(1,math.min(r-l,b-t)~/15);
   bool skin(int i)=>skinMask!=null&&skinMask.length==pixels.length&&skinMask[i]!=0;
-  bool candidate(int i)=>pixels[i]<105||skin(i);
+  // Analyze colored and dark connected regions independently so a finger
+  // touching printed text does not inherit its long, sparse bounding box.
+  for(final colored in [true,false]){
+  visited.fillRange(0,visited.length,0);
+  bool candidate(int i)=>colored?skin(i):pixels[i]<105;
   for(var y=t;y<=b;y++){for(var x=l;x<=r;x++){
     final i=y*w+x;if(visited[i]!=0||!candidate(i))continue;
     final queue=<int>[i];visited[i]=1;
@@ -1208,9 +1212,10 @@ bool possiblePageObstruction(Uint8List pixels,int w,int h,{Uint8List? skinMask})
       }
     }
     final solid=queue.length/((maxX-minX+1)*(maxY-minY+1));
-    final minArea=skinCount>queue.length*.35 ? .022 : .045;
+    final minArea=colored&&skinCount>queue.length*.35 ? .022 : .045;
     if(edge&&interior>area*.012&&queue.length>area*minArea&&solid>.48&&maxX-minX>=2&&maxY-minY>=2)return true;
   }}
+  }
   return false;
 }
 
@@ -1329,9 +1334,9 @@ s=replace(s,"  testWidgets('Template grid has full page and actual dimensions'",
     await tester.binding.setSurfaceSize(const Size(390,844));addTearDown(()=>tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(app(MemoryVault(),Brightness.dark));await tester.pumpAndSettle();
     final entry=find.text('استوديو المستمسكات');await tester.scrollUntilVisible(entry,180);await tester.ensureVisible(entry);await tester.pumpAndSettle();
-    await tester.tap(entry);await tester.pumpAndSettle();
+    await tester.tap(entry);await tester.pump();await tester.pump(const Duration(milliseconds:400));
     expect(find.text('نوع المستمسك'),findsOneWidget);expect(find.text('تصوير الوجهين'),findsOneWidget);expect(find.text('بدء المشروع'),findsOneWidget);
-    await tester.tap(find.text('إلغاء'));await tester.pumpAndSettle();expect(tester.takeException(),isNull);
+    await tester.tap(find.text('إلغاء'));await tester.pump();await tester.pump(const Duration(milliseconds:400));await tester.pumpAndSettle();expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('Template grid has full page and actual dimensions'""")
