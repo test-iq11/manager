@@ -3122,11 +3122,25 @@ class NativeCustomControls{
     final rows=(jsonDecode(jsonEncode(raw)) as List).cast<Map<String,dynamic>>();
     final ids=<String>{};
     for(final c in rows){
-      if(c.length!=6||!const {'id','label','color','icon','visible','actions'}.containsAll(c.keys)||c['id'] is! String||!RegExp(r'^custom_[a-z0-9_]{1,40}$').hasMatch(c['id'] as String)||!ids.add(c['id'] as String)||c['label'] is! String||(c['label'] as String).trim().isEmpty||(c['label'] as String).length>60||c['color'] is! String||!RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(c['color'] as String)||!icons.containsKey(c['icon'])||c['visible'] is! bool)throw const FormatException('عنصر مخصص غير صالح');
+      if((c.length!=6&&c.length!=7)||!const {'id','label','color','icon','visible','actions','placement'}.containsAll(c.keys)||c['id'] is! String||!RegExp(r'^custom_[a-z0-9_]{1,40}$').hasMatch(c['id'] as String)||!ids.add(c['id'] as String)||c['label'] is! String||(c['label'] as String).trim().isEmpty||(c['label'] as String).length>60||c['color'] is! String||!RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(c['color'] as String)||!icons.containsKey(c['icon'])||c['visible'] is! bool)throw const FormatException('عنصر مخصص غير صالح');
       final steps=NativeActionSequence.read(c['actions'],NativeActions.targets);
       if(steps.last['type']!='route')throw const FormatException('العنصر المخصص يحتاج وجهة مسجلة');
+      final placement=c['placement']??'home';
+      if(placement is! String||placement!='home'&&!NativeActions.targets.containsKey(placement))throw const FormatException('موضع عنصر غير مسجل');
+      if(placement!='home'&&NativeActions.resolve(placement)==NativeActions.resolve(steps.last['target'] as String))throw const FormatException('لا يمكن فتح الشاشة نفسها من العنصر');
     }
     return rows;
+  }
+  static List<Map<String,dynamic>> forScope(Object? raw,String scope){
+    final rows=read(raw);
+    if(rows.any((r)=>r['placement']!=null&&r['placement']!='home'&&!(r['placement'] as String).startsWith('$scope/')))throw const FormatException('موضع العنصر لا ينتمي إلى القسم');
+    return rows;
+  }
+  static bool onScreen(Map r,String scope,String? tool){
+    final placement=r['placement']??'home';
+    if(placement=='home')return tool==null;
+    final current='$scope/$tool';
+    return tool!=null&&NativeActions.targets.containsKey(current)&&NativeActions.resolve(placement as String)==NativeActions.resolve(current);
   }
   static String elementId(String scope,String id)=>'native/$scope/custom/$id';
   static Map<String,dynamic> duplicate(Map c,String id){
@@ -3144,7 +3158,7 @@ class CustomControlEditor extends StatefulWidget{
   @override State<CustomControlEditor> createState()=>_CustomControlEditorState();
 }
 class _CustomControlEditorState extends State<CustomControlEditor>{
-  late List<Map<String,dynamic>> rows=NativeCustomControls.read(widget.initial);
+  late List<Map<String,dynamic>> rows=NativeCustomControls.forScope(widget.initial,widget.scope);
   late Map<String,dynamic> styles=Map<String,dynamic>.from(jsonDecode(jsonEncode(widget.styles)) as Map);
   String nextId(){for(var i=1;;i++){final id='custom_$i';if(!rows.any((r)=>r['id']==id)&&!styles.containsKey(NativeCustomControls.elementId(widget.scope,id)))return id;}}
   void duplicate(Map<String,dynamic> r){
@@ -3158,15 +3172,18 @@ class _CustomControlEditorState extends State<CustomControlEditor>{
   }
   Future<void> edit([Map<String,dynamic>? original])async{
     if(widget.routes.isEmpty)return;
-    final c=original==null?<String,dynamic>{'id':nextId(),'label':'','color':'#176B59','icon':'star','visible':true,'actions':[{'type':'route','target':widget.routes.keys.first}]}:Map<String,dynamic>.from(jsonDecode(jsonEncode(original)) as Map);
+    final c=original==null?<String,dynamic>{'id':nextId(),'label':'','color':'#176B59','icon':'star','visible':true,'placement':'home','actions':[{'type':'route','target':widget.routes.keys.first}]}:Map<String,dynamic>.from(jsonDecode(jsonEncode(original)) as Map);
     final result=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh){
       final actions=(jsonDecode(jsonEncode(c['actions'])) as List).cast<Map<String,dynamic>>();
       final route=actions.last['target'] as String;
       final options={...widget.routes,if(!widget.routes.containsKey(route))route:'غير متاح حالياً: '+(NativeActions.targets[route]??route)};
+      final placements={'home':'واجهة القسم الرئيسية',for(final e in NativeActions.targets.entries)if(e.key.startsWith(widget.scope+'/'))e.key:e.value};
+      final placement=(c['placement']??'home') as String;
       return AlertDialog(title:const Text('خصائص الزر المخصص'),content:SizedBox(width:440,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
         TextFormField(initialValue:c['label'] as String,maxLength:60,decoration:const InputDecoration(labelText:'عنوان الزر'),onChanged:(v)=>refresh(()=>c['label']=v)),
         DropdownButtonFormField<String>(initialValue:c['icon'] as String,decoration:const InputDecoration(labelText:'الأيقونة'),items:[for(final e in NativeCustomControls.icons.entries)DropdownMenuItem(value:e.key,child:Icon(e.value))],onChanged:(v){if(v!=null)refresh(()=>c['icon']=v);}),
         Wrap(spacing:8,runSpacing:6,children:[for(final hex in ['#176B59','#356BD3','#8056C5','#B74772','#A66E20','#168391','#475569','#B91C1C'])ChoiceChip(label:CircleAvatar(backgroundColor:Color(0xff000000|int.parse(hex.substring(1),radix:16)),radius:10),selected:c['color']==hex,onSelected:(_)=>refresh(()=>c['color']=hex))]),
+        DropdownButtonFormField<String>(initialValue:placements.containsKey(placement)?placement:'home',decoration:const InputDecoration(labelText:'الشاشة التي يظهر فيها الزر'),isExpanded:true,items:[for(final e in placements.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v){if(v!=null)refresh(()=>c['placement']=v);}),
         SwitchListTile(title:const Text('إظهار الزر'),value:c['visible']==true,onChanged:(v)=>refresh(()=>c['visible']=v)),
         const Divider(),const Text('الإجراءات قبل فتح الوظيفة'),
         for(var i=0;i<actions.length-1;i++)Card(child:Column(children:[
@@ -3178,7 +3195,7 @@ class _CustomControlEditorState extends State<CustomControlEditor>{
           TextButton.icon(onPressed:actions.length>=6?null:()=>refresh((){actions.insert(actions.length-1,{'type':'message','text':'رسالة توضيحية'});c['actions']=actions;}),icon:const Icon(Icons.message_outlined),label:const Text('رسالة')),
         ]),
         DropdownButtonFormField<String>(initialValue:route,isExpanded:true,decoration:const InputDecoration(labelText:'الوظيفة الأصلية النهائية'),items:[for(final e in options.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v){if(v!=null)refresh((){actions[actions.length-1]={'type':'route','target':v};c['actions']=actions;});}),
-      ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:(c['label'] as String).trim().isEmpty?null:(){try{Navigator.pop(ctx,NativeCustomControls.read([c]).single);}catch(e){ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}},child:const Text('اعتماد الزر'))]);
+      ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:(c['label'] as String).trim().isEmpty?null:(){try{Navigator.pop(ctx,NativeCustomControls.forScope([c],widget.scope).single);}catch(e){ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}},child:const Text('اعتماد الزر'))]);
     }));
     if(result==null||!mounted)return;
     setState((){if(original==null){rows.add(result);}else{rows[rows.indexOf(original)]=result;}});
@@ -3194,24 +3211,25 @@ class _CustomControlEditorState extends State<CustomControlEditor>{
       return Card(key:ValueKey(r['id']),child:ListTile(leading:CircleAvatar(backgroundColor:Color(0xff000000|int.parse((r['color'] as String).substring(1),radix:16)),child:Icon(NativeCustomControls.icons[r['icon']],color:Colors.white)),title:Text(r['label'] as String),subtitle:Text(r['visible']==true?'ظاهر • '+NativeActions.targets[(r['actions'] as List).last['target']]!:'مخفي'),onTap:()=>edit(r),trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(tooltip:'نسخ العنصر والوظيفة',onPressed:rows.length>=12?null:()=>duplicate(r),icon:const Icon(Icons.copy)),IconButton(tooltip:'حذف العنصر',onPressed:()=>remove(r),icon:const Icon(Icons.delete_outline))])));
     })),
     Padding(padding:const EdgeInsets.all(12),child:FilledButton.tonalIcon(onPressed:rows.length>=12||widget.routes.isEmpty?null:()=>edit(),icon:const Icon(Icons.add),label:const Text('إنشاء زر جديد'))),
-  ]),bottomNavigationBar:SafeArea(child:Padding(padding:const EdgeInsets.all(12),child:FilledButton.icon(onPressed:()=>Navigator.pop(context,{'rows':NativeCustomControls.read(rows),'styles':styles}),icon:const Icon(Icons.save),label:const Text('اعتماد العناصر')))));
+  ]),bottomNavigationBar:SafeArea(child:Padding(padding:const EdgeInsets.all(12),child:FilledButton.icon(onPressed:()=>Navigator.pop(context,{'rows':NativeCustomControls.forScope(rows,widget.scope),'styles':styles}),icon:const Icon(Icons.save),label:const Text('اعتماد العناصر')))));
 }
 """,encoding='utf-8')
 # Draft validation and publication gate. Do not export unsupported controls.
 canvas_patch('lib/design_contract.dart',"import 'local_functional.dart';","import 'local_functional.dart';\nimport 'native_custom_controls.dart';")
-canvas_patch('lib/design_contract.dart',"LocalFunctional.read(e.key as String,v[LocalFunctional.key]);","LocalFunctional.read(e.key as String,v[LocalFunctional.key]);NativeCustomControls.read(v[NativeCustomControls.key]);")
+canvas_patch('lib/design_contract.dart',"LocalFunctional.read(e.key as String,v[LocalFunctional.key]);","LocalFunctional.read(e.key as String,v[LocalFunctional.key]);NativeCustomControls.forScope(v[NativeCustomControls.key],e.key as String);")
 canvas_patch('lib/appearance_design.dart',"import 'native_actions.dart';","import 'native_actions.dart';\nimport 'native_custom_controls.dart';")
 canvas_patch('lib/appearance_design.dart',"section.remove(LocalFunctional.key);","section.remove(LocalFunctional.key);section.remove(NativeCustomControls.key);")
 canvas_patch('lib/appearance_editor.dart',"import 'native_preview/native_section.dart';","import 'native_preview/native_section.dart';\nimport 'native_custom_controls.dart';\nimport 'native_actions.dart';")
-canvas_patch('lib/appearance_editor.dart',"appearance:profile,liveAppearance:()=>profile,designWorkspace:true,","appearance:profile,liveAppearance:()=>profile,designWorkspace:true,liveCustomControls:()=>customRows,")
-canvas_patch('lib/appearance_editor.dart',"  void changeElements(Map<String,dynamic> next){","""  List<Map<String,dynamic>> get customRows=>NativeCustomControls.read(((doc['sections'] as Map? ?? {})[widget.scope] as Map?)?[NativeCustomControls.key]);
+canvas_patch('lib/appearance_editor.dart',"appearance:profile,liveAppearance:()=>profile,designWorkspace:true,","appearance:profile,liveAppearance:()=>profile,designWorkspace:true,liveCustomControls:customRowsFor,")
+canvas_patch('lib/appearance_editor.dart',"  void changeElements(Map<String,dynamic> next){","""  List<Map<String,dynamic>> customRowsFor(String scope)=>NativeCustomControls.forScope(((doc['sections'] as Map? ?? {})[scope] as Map?)?[NativeCustomControls.key],scope);
+  List<Map<String,dynamic>> get customRows=>customRowsFor(widget.scope);
   Future<void> addCustomControls()async{
     final sections=doc['sections'] as Map? ?? {};
     final routes={for(final e in NativeActions.targets.entries)if(NativeActions.enabled(e.key,Map<String,dynamic>.from(sections[e.key.split('/').first] as Map? ?? {})))e.key:e.value};
     final next=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>CustomControlEditor(initial:customRows,styles:individual,scope:widget.scope,routes:routes)));
     if(next!=null&&mounted){
       try{
-        final rows=NativeCustomControls.read(next['rows']),styles=AppearanceDesign.readElements(next['styles']);
+        final rows=NativeCustomControls.forScope(next['rows'],widget.scope),styles=AppearanceDesign.readElements(next['styles']);
         change((){final sections=(doc['sections']??=<String,dynamic>{}) as Map;final section=(sections[widget.scope]??=<String,dynamic>{}) as Map;section[NativeCustomControls.key]=rows;doc['elementAppearance']=styles;});
       }catch(e){ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}
     }
@@ -3220,7 +3238,7 @@ canvas_patch('lib/appearance_editor.dart',"  void changeElements(Map<String,dyna
 canvas_patch('lib/appearance_editor.dart',"Icon(Icons.dashboard_customize,color:sectionColor),const SizedBox(width:8),const Expanded(child:Text('الشاشة الأصلية • اختر عناصرها مباشرة',maxLines:2)),","Icon(Icons.dashboard_customize,color:sectionColor),const SizedBox(width:8),const Expanded(child:Text('الشاشة الأصلية • اختر عناصرها مباشرة',maxLines:2)),IconButton(tooltip:'إضافة وإدارة عناصر القسم',onPressed:addCustomControls,icon:const Icon(Icons.add_box_outlined)),")
 canvas_patch('lib/native_preview/native_section.dart',"import '../native_actions.dart';","import '../native_actions.dart';\nimport '../native_custom_controls.dart';")
 canvas_patch('lib/native_preview/native_section.dart',"this.onDesignPanel,this.liveElements});","this.onDesignPanel,this.liveElements,this.liveCustomControls});")
-canvas_patch('lib/native_preview/native_section.dart',"  final Map<String,dynamic> Function()? liveElements;","  final Map<String,dynamic> Function()? liveElements;\n  final List<Map<String,dynamic>> Function()? liveCustomControls;")
+canvas_patch('lib/native_preview/native_section.dart',"  final Map<String,dynamic> Function()? liveElements;","  final Map<String,dynamic> Function()? liveElements;\n  final List<Map<String,dynamic>> Function(String)? liveCustomControls;")
 canvas_patch('lib/native_preview/native_section.dart',"  void openRoute(String id){","""  Future<void> runCustomControl(Map<String,dynamic> row)async{
     final steps=NativeActionSequence.read(row['actions'],NativeActions.targets),target=steps.last['target'] as String;
     final (scope,_)=NativeActions.parse(target);
@@ -3230,8 +3248,7 @@ canvas_patch('lib/native_preview/native_section.dart',"  void openRoute(String i
       message:(text)async{await showDialog<void>(context:context,builder:(c)=>AlertDialog(title:const Text('رسالة'),content:Text(text),actions:[FilledButton(onPressed:()=>Navigator.pop(c),child:const Text('متابعة'))]));});
   }
   Widget customToolbar(){
-    if(widget.toolId!=null)return const SizedBox.shrink();
-    final rows=(widget.liveCustomControls?.call()??NativeCustomControls.read(widget.settings[NativeCustomControls.key])).where((r)=>r['visible']==true).toList();
+    final rows=(widget.liveCustomControls?.call(widget.scope)??NativeCustomControls.forScope(widget.settings[NativeCustomControls.key],widget.scope)).where((r)=>r['visible']==true&&NativeCustomControls.onScreen(r,widget.scope,widget.toolId)).toList();
     if(rows.isEmpty)return const SizedBox.shrink();
     return SizedBox(height:56,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:8,vertical:6),itemCount:rows.length,separatorBuilder:(_,__)=>const SizedBox(width:6),itemBuilder:(c,i){
       final r=rows[i],target=(r['actions'] as List).last['target'] as String;
@@ -3950,3 +3967,18 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
  });
  test('old profiles do not embed images silently'""")
 print('Studio: physical canvas rulers and full-page Office design with real page-break markers integrated.')
+
+
+# Pass the live section-specific toolbar definition to native nested routes.
+canvas_patch('lib/native_preview/native_section.dart',"toolId:tool,appearance:widget.appearance,liveAppearance:widget.liveAppearance,sharedEditor:editor","toolId:tool,appearance:widget.appearance,liveAppearance:widget.liveAppearance,sharedEditor:editor,liveCustomControls:widget.liveCustomControls")
+canvas_patch('test/native_custom_controls_test.dart'," test('custom native button clone retains ordered actions but has distinct identity',(){",""" test('custom buttons are scoped to distinct native screens and cannot reopen their own screen',(){
+   final r=<String,dynamic>{'id':'custom_1','label':'انتقال','color':'#176B59','icon':'book','visible':true,'placement':'khattati/search','actions':[{'type':'route','target':'khattati/calendar'}]};
+   expect(NativeCustomControls.forScope([r],'khattati'),hasLength(1));
+   expect(NativeCustomControls.onScreen(r,'khattati','search'),true);
+   expect(NativeCustomControls.onScreen(r,'khattati',null),false);
+   expect(NativeCustomControls.onScreen(r,'khattati','calendar'),false);
+   expect(()=>NativeCustomControls.forScope([r],'records'),throwsFormatException);
+   expect(()=>NativeCustomControls.read([{...r,'actions':[{'type':'route','target':'khattati/search'}]}]),throwsFormatException);
+ });
+ test('custom native button clone retains ordered actions but has distinct identity',(){""")
+print('Studio: custom controls have validated native-screen placement and cannot navigate to their own location.')
