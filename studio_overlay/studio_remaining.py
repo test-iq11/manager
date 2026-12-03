@@ -546,8 +546,8 @@ def canvas_patch(name,before,after):
     if src.count(before)!=1:raise AssertionError('Canvas anchor: '+name+' '+before[:100])
     target.write_text(src.replace(before,after,1),encoding='utf-8')
 
-canvas_patch('lib/print_template.dart',"'subtitle':'','footer':'','font':", "'subtitle':'','footer':'','canvasHeight':120,'canvas':<dynamic>[],'canvasRepeat':false,'canvasSnap':false,'canvasFullPage':false,'font':")
-canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)", """    if(t['canvasRepeat'] is! bool||t['canvasSnap'] is! bool||t['canvasFullPage'] is! bool)throw const FormatException('إعدادات شبكة التصميم غير صالحة');
+canvas_patch('lib/print_template.dart',"'subtitle':'','footer':'','font':", "'subtitle':'','footer':'','canvasHeight':120,'canvas':<dynamic>[],'canvasRepeat':false,'canvasSnap':false,'canvasFullPage':false,'canvasRulers':true,'font':")
+canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)", """    if(t['canvasRepeat'] is! bool||t['canvasSnap'] is! bool||t['canvasFullPage'] is! bool||t['canvasRulers'] is! bool)throw const FormatException('إعدادات شبكة التصميم غير صالحة');
     final height=t['canvasHeight'], blocks=t['canvas'];
     if(height is! int||height<60||height>240||blocks is! List||blocks.length>32)throw const FormatException('مساحة التصميم غير صالحة');
     for(final raw in blocks){
@@ -708,19 +708,26 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
     final designHeight=t['canvasFullPage']==true?printableHeight:(t['canvasHeight'] as int).toDouble();
     Widget coordinate(String k,String label,int min,int max){
       final b=chosen!;
-      return ListTile(title:Text(label),trailing:Text(b[k].toString()),subtitle:Slider(value:(b[k] as int).toDouble(),min:min.toDouble(),max:max.toDouble(),onChanged:max==min?null:(v)=>_edit(()=>b[k]=v.round())));
+      return ListTile(title:Text(label),trailing:Text(((b[k] as int)/100*(['x','w'].contains(k)?printableWidth:designHeight)*25.4/72).toStringAsFixed(1)+' مم'),subtitle:Slider(value:(b[k] as int).toDouble(),min:min.toDouble(),max:max.toDouble(),onChanged:max==min?null:(v)=>_edit(()=>b[k]=v.round())));
     }
     return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Text('مساحة تصميم حرة — PDF',style:Theme.of(context).textTheme.titleMedium),
       const Text('اسحب النصوص والصور والإطارات والحقول المرتبطة بالسجلات فوق الجدول. ترتيب الطبقات يطبق في ملف PDF فقط.'),
-      flag('canvasFullPage','تصميم صفحة مستقلة كاملة قبل التقرير (PDF)'),
+      flag('canvasFullPage','تصميم صفحة مستقلة كاملة قبل التقرير'),
       if(t['canvasFullPage']!=true)...[number('canvasHeight','ارتفاع مساحة التصميم (نقطة)'),flag('canvasRepeat','تكرار التصميم أعلى جميع الصفحات')],
-      if(t['canvasFullPage']==true)const Text('الصفحة الحرة تسبق التقرير الأصلي في PDF. Word وExcel يستخدمان مساحة الرأس المحددة سابقاً.'),
+      if(t['canvasFullPage']==true)const Text('تسبق مساحة التصميم التقرير الأصلي. PDF وWord يستخدمان صفحة مستقلة، وExcel يضيف فاصل طباعة بعد مساحة التصميم.'),
       flag('canvasSnap','محاذاة على شبكة ٥٪'),
+      flag('canvasRulers','إظهار المساطر بالملليمتر'),
+      Text('مساحة قابلة للطباعة: '+(printableWidth*25.4/72).toStringAsFixed(1)+' × '+(designHeight*25.4/72).toStringAsFixed(1)+' مم'),
       LayoutBuilder(builder:(context,box){
-        final width=box.maxWidth;
+        final ruler=t['canvasRulers']==true?24.0:0.0;
+        final width=box.maxWidth-ruler;
         final height=width*designHeight/printableWidth;
-        return SizedBox(height:height,child:Stack(clipBehavior:Clip.hardEdge,children:[
+        return Column(children:[
+          if(ruler>0)Padding(padding:EdgeInsets.only(left:ruler),child:SizedBox(height:ruler,width:width,child:CustomPaint(painter:PrintRuler(points:printableWidth,horizontal:true,color:Theme.of(context).colorScheme.onSurfaceVariant)))),
+          Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          if(ruler>0)SizedBox(width:ruler,height:height,child:CustomPaint(painter:PrintRuler(points:designHeight,horizontal:false,color:Theme.of(context).colorScheme.onSurfaceVariant))),
+          SizedBox(width:width,height:height,child:Stack(clipBehavior:Clip.hardEdge,children:[
           Positioned.fill(child:DecoratedBox(decoration:BoxDecoration(border:Border.all(color:Theme.of(context).colorScheme.outline),color:Theme.of(context).colorScheme.surface))),
           if(t['canvasSnap']==true)...[
             for(var j=1;j<20;j++)Positioned(left:width*j/20,top:0,bottom:0,child:IgnorePointer(child:Container(width:0.5,color:Theme.of(context).dividerColor))),
@@ -740,7 +747,9 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
               child:Container(decoration:BoxDecoration(color:Theme.of(context).colorScheme.secondaryContainer,border:Border.all(color:selected==i?Theme.of(context).colorScheme.primary:Theme.of(context).colorScheme.outline,width:selected==i?2:1)),alignment:Alignment.center,child:blockPreview(blocks[i])),
             ),
           ),
-        ]));
+        ])),
+          ]),
+        ]);
       }),
       Wrap(spacing:8,children:[
         OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('text'),icon:const Icon(Icons.text_fields),label:const Text('نص')),
@@ -834,7 +843,8 @@ canvas_patch('lib/advanced_forms_export.dart',"  static Uint8List word(Map p){",
 canvas_patch('lib/advanced_forms_export.dart',"    final body=StringBuffer();body.write(para", """    String wordCanvas(){
       final blocks=(t['canvas'] as List).cast<Map>();
       if(blocks.isEmpty)return '';
-      final height=(t['canvasHeight'] as int).toDouble(),width=available/20;
+      final full=t['canvasFullPage']==true;
+      final height=full?((wide?w:h)-2*margin-480)/20:(t['canvasHeight'] as int).toDouble(),width=available/20;
       final out=StringBuffer('<w:p><w:pPr><w:spacing w:after="0" w:before="0" w:line="${(height*20).round()}" w:lineRule="exact"/></w:pPr>');
       for(var i=0;i<blocks.length;i++){
         final b=blocks[i],id=1000+i;
@@ -864,13 +874,15 @@ canvas_patch('lib/advanced_forms_export.dart',"    final body=StringBuffer();bod
       }
       return (out..write('</w:p>')).toString();
     }
-    final body=StringBuffer();body.write(wordCanvas());body.write(para""")
+    final body=StringBuffer();body.write(wordCanvas());if(t['canvasFullPage']==true&&(t['canvas'] as List).isNotEmpty)body.write('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');body.write(para""")
 # The reserved first Excel row is independent of the editable data table.
 # Existing image anchors and merged heading rows are shifted using header.
-canvas_patch('lib/advanced_forms_export.dart',"final rows=[[ '${p['heading']}'],if(t['subtitle']!='') ['${t['subtitle']}'],...table(p)];final header=t['subtitle']==''?1:2;", """final blocks=(t['canvas'] as List).cast<Map>(),reserve=blocks.isEmpty?0:1;
-    final canvasHeight=(t['canvasHeight'] as int).toDouble();
-    final rows=[if(reserve==1)<String>[],[ '${p['heading']}'],if(t['subtitle']!='') ['${t['subtitle']}'],...table(p)];final header=(t['subtitle']==''?1:2)+reserve;""")
-canvas_patch('lib/advanced_forms_export.dart',"${i<header?(t['headingSize'] as int)+8:math.max((t['rowHeight'] as int).toDouble(),heights[i]??0.0)}","${reserve==1&&i==0?canvasHeight:i<header?(t['headingSize'] as int)+8:math.max((t['rowHeight'] as int).toDouble(),heights[i]??0.0)}")
+canvas_patch('lib/advanced_forms_export.dart',"final rows=[[ '${p['heading']}'],if(t['subtitle']!='') ['${t['subtitle']}'],...table(p)];final header=t['subtitle']==''?1:2;", """final blocks=(t['canvas'] as List).cast<Map>();
+    final full=t['canvasFullPage']==true&&blocks.isNotEmpty;
+    final canvasHeight=full?(p['landscape']==true?(p['paper']=='a3'?841.89:595.28):(p['paper']=='a3'?1190.55:841.89))-2*(t['margin'] as int)-24:(t['canvasHeight'] as int).toDouble();
+    final reserve=blocks.isEmpty?0:full?(canvasHeight/280).ceil():1;
+    final rows=[for(var i=0;i<reserve;i++)<String>[],[ '${p['heading']}'],if(t['subtitle']!='') ['${t['subtitle']}'],...table(p)];final header=(t['subtitle']==''?1:2)+reserve;""")
+canvas_patch('lib/advanced_forms_export.dart',"${i<header?(t['headingSize'] as int)+8:math.max((t['rowHeight'] as int).toDouble(),heights[i]??0.0)}","${i<reserve?canvasHeight/reserve:i<header?(t['headingSize'] as int)+8:math.max((t['rowHeight'] as int).toDouble(),heights[i]??0.0)}")
 canvas_patch('lib/advanced_forms_export.dart',"    if(pics.isNotEmpty){mediaFiles['xl/drawings/drawing1.xml']", """    final sheetWidth=widths.fold<int>(0,(a,b)=>a+b)*31.5;
     final expanded=<Map>[];
     for(final b in blocks){
@@ -3875,3 +3887,66 @@ canvas_patch('tools/test_module_tools.py',"if __name__=='__main__':unittest.main
     self.assertEqual(c.execute("SELECT count(*) FROM sqlite_master WHERE name='notes'").fetchone()[0],0)
 if __name__=='__main__':unittest.main()""")
 print('Studio: section-scoped real SQLite schema inspection, additive tables/indexes and row-count validation integrated.')
+
+
+# Measure the same physical canvas used by the exporters. Rulers are visual
+# aids only; they never appear in the exported document.
+p=root/'lib/print_template_page.dart'
+s=p.read_text(encoding='utf-8')
+s+="""
+
+class PrintRuler extends CustomPainter {
+  const PrintRuler({required this.points,required this.horizontal,required this.color});
+  final double points;
+  final bool horizontal;
+  final Color color;
+  @override void paint(Canvas canvas,Size size){
+    final mm=points*25.4/72;
+    if(mm<=0||!mm.isFinite)return;
+    final length=horizontal?size.width:size.height;
+    final cross=horizontal?size.height:size.width;
+    final pen=Paint()..color=color..strokeWidth=.6;
+    canvas.save();canvas.clipRect(Offset.zero&size);
+    for(var i=0;i<=mm;i+=5){
+      final at=i/mm*length,major=i%20==0,tick=major?8.0:4.0;
+      if(horizontal)canvas.drawLine(Offset(at,cross-tick),Offset(at,cross),pen);
+      else canvas.drawLine(Offset(cross-tick,at),Offset(cross,at),pen);
+      if(major){
+        final label=TextPainter(text:TextSpan(text:i.toString(),style:TextStyle(fontSize:8,color:color)),textDirection:TextDirection.ltr)..layout();
+        label.paint(canvas,horizontal?Offset(at+1,0):Offset(0,at+1));
+      }
+    }
+    canvas.restore();
+  }
+  @override bool shouldRepaint(covariant PrintRuler oldDelegate)=>oldDelegate.points!=points||oldDelegate.horizontal!=horizontal||oldDelegate.color!=color;
+}
+"""
+p.write_text(s,encoding='utf-8')
+# Manual row break after the last reserved cover row. Sheet XML uses the
+# documented rowBreaks position, before drawing, not a fake page caption.
+p=root/'lib/advanced_forms_export.dart'
+s=p.read_text(encoding='utf-8')
+before='</headerFooter>${anchors.isEmpty?'
+after="""</headerFooter>${full?'<rowBreaks count=\"1\" manualBreakCount=\"1\"><brk id=\"$reserve\" min=\"0\" max=\"16383\" man=\"1\"/></rowBreaks>':''}${anchors.isEmpty?"""
+# Dart is in a single-quoted string with interpolation; the expressions can
+# contain ordinary single-quoted literals.
+assert s.count(before)==1,'Excel row break anchor'
+s=s.replace(before,after.replace("\\\\'","'").replace("\\'","'"),1)
+p.write_text(s,encoding='utf-8')
+canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do not embed images silently'", """ test('full-page Office canvas generates a real page or row break',(){
+ final p=mediaPage(),t=p['printTemplate'] as Map;
+ t['canvasFullPage']=true;
+ t['canvas']=[{'kind':'text','x':0,'y':0,'w':100,'h':20,'text':'Cover'}];
+ final word=ZipDecoder().decodeBytes(AdvancedFormsExport.word(p));
+ final doc=XmlDocument.parse(utf8.decode(word.files.firstWhere((f)=>f.name=='word/document.xml').content as List<int>));
+ expect(doc.descendants.whereType<XmlElement>().any((e)=>e.name.local=='br'&&e.getAttribute('w:type')=='page'),true);
+ final excel=ZipDecoder().decodeBytes(AdvancedFormsExport.excel(p));
+ final sheet=XmlDocument.parse(utf8.decode(excel.files.firstWhere((f)=>f.name=='xl/worksheets/sheet1.xml').content as List<int>));
+ final br=sheet.descendants.whereType<XmlElement>().singleWhere((e)=>e.name.local=='brk');
+ final reserved=int.parse(br.getAttribute('id')!);
+ expect(reserved,greaterThan(1));
+ final rows=sheet.descendants.whereType<XmlElement>().where((e)=>e.name.local=='row').take(reserved);
+ expect(rows.every((e)=>double.parse(e.getAttribute('ht')!)<=280.0),true);
+ });
+ test('old profiles do not embed images silently'""")
+print('Studio: physical canvas rulers and full-page Office design with real page-break markers integrated.')
