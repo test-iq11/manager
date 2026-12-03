@@ -3187,7 +3187,7 @@ class _CustomControlEditorState extends State<CustomControlEditor>{
         SwitchListTile(title:const Text('إظهار الزر'),value:c['visible']==true,onChanged:(v)=>refresh(()=>c['visible']=v)),
         const Divider(),const Text('الإجراءات قبل فتح الوظيفة'),
         for(var i=0;i<actions.length-1;i++)Card(child:Column(children:[
-          Row(children:[Expanded(child:Text(actions[i]['type']=='confirm'?'تأكيد':'رسالة')),IconButton(onPressed:i==0?null:()=>refresh((){final step=actions.removeAt(i);actions.insert(i-1,step);c['actions']=actions;}),icon:const Icon(Icons.arrow_upward)),IconButton(onPressed:()=>refresh((){actions.removeAt(i);c['actions']=actions;}),icon:const Icon(Icons.delete_outline))]),
+          Row(children:[Expanded(child:Text(actions[i]['type']=='confirm'?'تأكيد':'رسالة')),IconButton(onPressed:i==0?null:()=>refresh((){final step=actions.removeAt(i);actions.insert(i-1,step);c['actions']=actions;}),icon:const Icon(Icons.arrow_upward)),IconButton(tooltip:'نقل الإجراء إلى الأسفل',onPressed:i>=actions.length-2?null:()=>refresh((){final step=actions.removeAt(i);actions.insert(i+1,step);c['actions']=actions;}),icon:const Icon(Icons.arrow_downward)),IconButton(onPressed:()=>refresh((){actions.removeAt(i);c['actions']=actions;}),icon:const Icon(Icons.delete_outline))]),
           TextFormField(key:ValueKey('step-$i-'+actions[i]['type']),initialValue:actions[i]['text'] as String,maxLength:240,decoration:const InputDecoration(labelText:'نص الإجراء'),onChanged:(v){actions[i]['text']=v;c['actions']=actions;}),
         ])),
         Wrap(spacing:6,children:[
@@ -3832,6 +3832,7 @@ canvas_patch('tools/ModuleMigrationBridge.kt',"                            sql.f
                                 }
                                 return output
                             }
+                            db.rawQuery("PRAGMA foreign_key_check",null).use { require(!it.moveToFirst()) { "Existing foreign key violation; migration cancelled" } }
                             val before=counts()
                             sql.forEachIndexed { index, statement ->
                                 val step=steps[index] as Map<*,*>
@@ -3845,7 +3846,9 @@ canvas_patch('tools/ModuleMigrationBridge.kt',"                            sql.f
                                 db.execSQL(statement)
                             }
                             val after=counts()
-                            require(before.all { (name,count) -> after[name]==count }) { "Existing table row counts changed" }""")
+                            require(before.all { (name,count) -> after[name]==count }) { "Existing table row counts changed" }
+                            db.rawQuery("PRAGMA foreign_key_check",null).use { require(!it.moveToFirst()) { "Foreign key violation after migration" } }
+                            db.rawQuery("PRAGMA quick_check",null).use { require(it.moveToFirst() && it.getString(0)=="ok") { "Integrity check failed after migration" } }""")
 canvas_patch('tools/module_migrations.py',"        else: raise ValueError('unsupported migration operation')","""        elif s.get('op')=='createTable' and set(s)=={'op','table'}:
             ops.append(f'CREATE TABLE {ident(s["table"])} (id INTEGER PRIMARY KEY)')
         elif s.get('op')=='createIndex' and set(s)=={'op','table','column','index'}:
@@ -3854,6 +3857,7 @@ canvas_patch('tools/module_migrations.py',"        else: raise ValueError('unsup
 canvas_patch('tools/module_migrations.py',"            for sql in ops: db.execute(sql)","""            def counts():
                 tables=db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'").fetchall()
                 return {name:db.execute('SELECT COUNT(*) FROM '+ident(name)).fetchone()[0] for (name,) in tables}
+            if db.execute('PRAGMA foreign_key_check').fetchone() is not None: raise ValueError('existing foreign key violation')
             before=counts()
             for step,sql in zip(plan['steps'],ops):
                 if step['op']=='createIndex':
@@ -3861,7 +3865,9 @@ canvas_patch('tools/module_migrations.py',"            for sql in ops: db.execut
                     if step['column'] not in columns: raise sqlite3.OperationalError('Index column does not exist')
                 db.execute(sql)
             after=counts()
-            if any(after.get(k)!=v for k,v in before.items()): raise ValueError('existing row counts changed')""")
+            if any(after.get(k)!=v for k,v in before.items()): raise ValueError('existing row counts changed')
+            if db.execute('PRAGMA foreign_key_check').fetchone() is not None: raise ValueError('foreign key violation after migration')
+            if db.execute('PRAGMA quick_check').fetchall()!=[('ok',)]: raise ValueError('integrity check failed after migration')""")
 # The UI continues to use the same encrypted pre-migration copy and native
 # migration callback. Schema and row counts are metadata only, never row data.
 canvas_patch('lib/module_migration_page.dart',"String operation='addColumn',type='TEXT',name='',status='';Uint8List? database;bool busy=false;","""String operation='addColumn',type='TEXT',name='',status='',scope='schedule';Uint8List? database;bool busy=false;
@@ -3916,6 +3922,20 @@ canvas_patch('tools/test_module_tools.py',"if __name__=='__main__':unittest.main
    with sqlite3.connect(db) as c:
     self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],2)
     self.assertEqual(c.execute("SELECT count(*) FROM sqlite_master WHERE name='notes'").fetchone()[0],0)
+ def test_reject_orphaned_relationship(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d); db=p/'source.db'
+   with sqlite3.connect(db) as c:
+    c.execute('CREATE TABLE students(id INTEGER PRIMARY KEY)')
+    c.execute('CREATE TABLE attendance(id INTEGER PRIMARY KEY, student_id INTEGER REFERENCES students(id))')
+    c.execute('INSERT INTO attendance VALUES(1,99)')
+    c.execute('PRAGMA user_version=1')
+   with self.assertRaises(ValueError):
+    migrate(db,{'from':1,'to':2,'steps':[{'op':'addColumn','table':'attendance','column':'notes','type':'TEXT'}]},p/'before.db')
+   with sqlite3.connect(db) as c:
+    self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],1)
+    self.assertEqual(c.execute('SELECT student_id FROM attendance').fetchone()[0],99)
+    self.assertNotIn('notes',[r[1] for r in c.execute('PRAGMA table_info(attendance)')])
 if __name__=='__main__':unittest.main()""")
 print('Studio: section-scoped real SQLite schema inspection, additive tables/indexes and row-count validation integrated.')
 
@@ -4058,22 +4078,29 @@ class TeacherFormsPanel extends StatefulWidget{
 }
 class _TeacherFormsPanelState extends State<TeacherFormsPanel>{
   late Future<List<Map<String,dynamic>>> source=TeacherFormLinks.load();
+  @override void didUpdateWidget(covariant TeacherFormsPanel oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.ids.join('|')!=widget.ids.join('|'))source=TeacherFormLinks.load();
+  }
   @override Widget build(BuildContext context){
     if(widget.ids.isEmpty)return const SizedBox.shrink();
     return FutureBuilder<List<Map<String,dynamic>>>(future:source,builder:(c,s){
-      if(s.hasError)return Text('تعذر قراءة تعريفات الأدوات المحلية: ${s.error}');
+      if(s.hasError)return ListTile(title:Text('تعذر قراءة تعريفات الأدوات المحلية: ${s.error}'),trailing:IconButton(tooltip:'إعادة المحاولة',onPressed:()=>setState(()=>source=TeacherFormLinks.load()),icon:const Icon(Icons.refresh)));
       if(!s.hasData)return const LinearProgressIndicator();
       final pages={for(final p in s.data!)p['id']:p};
       return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         const ListTile(leading:Icon(Icons.admin_panel_settings_outlined),title:Text('الأدوات الإدارية المحلية'),subtitle:Text('نماذج محفوظة في مساحة عمل الإدارة وليست بيانات تجريبية')),
-        for(var i=0;i<widget.ids.length;i++)if(pages[widget.ids[i]]!=null)
+        for(var i=0;i<widget.ids.length;i++)if(pages[widget.ids[i]]==null)
+          Card(child:ListTile(leading:const Icon(Icons.link_off),title:const Text('أداة مرتبطة غير متاحة'),subtitle:const Text('حُذف النموذج أو لم يعد موجوداً؛ عدّل الرابط من محرر مركز المعلم.'),trailing:IconButton(tooltip:'تحديث الأدوات',onPressed:()=>setState(()=>source=TeacherFormLinks.load()),icon:const Icon(Icons.refresh))))
+        else
           Card(color:Color.alphaBlend(const [Color(0xff356bd3),Color(0xff168d73),Color(0xff8056c5),Color(0xffb65e2c)][i%4].withValues(alpha:.10),Theme.of(context).colorScheme.surface),child:ListTile(
             leading:const Icon(Icons.assignment_outlined),
             title:Text(pages[widget.ids[i]]!['title'].toString()),
             subtitle:const Text('السجلات والتحقق والحسابات والطباعة'),
             trailing:const Icon(Icons.chevron_left),
             onTap:()async{
-              await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AdvancedFormsPage(initialPageId:widget.ids[i])));
+              final id=widget.ids[i];
+              await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AdvancedFormsPage(initialPageId:id)));
               if(mounted)setState(()=>source=TeacherFormLinks.load());
             })),
       ]);
