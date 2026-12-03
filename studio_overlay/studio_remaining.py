@@ -1775,3 +1775,120 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: native Qawaemi header editing, safe merge/split and widths applied to original renderer and exporters.')
+
+
+# Expand the original Sajli calculation policy without rewriting saved scores.
+# Missing required examinations remain incomplete; exempt/absent handling is
+# explicit, opt-in and confined to the manager's isolated local preview.
+canvas_patch('lib/local_functional.dart',"'exam':1,'rounding':'nearest'};","'exam':1,'rounding':'nearest','missingMonthly':'strict','absentAsZero':false,'passPercent':50,'showOutcome':false};")
+canvas_patch('lib/local_functional.dart',"        choice('rounding',['nearest','floor','decimal']);","        choice('rounding',['nearest','floor','decimal']);choice('missingMonthly',['strict','exemptOnly','available']);boolean('absentAsZero');boolean('showOutcome');number('passPercent',1,100);")
+canvas_patch('lib/local_functional.dart',"if(policy.containsKey('rounding'))data['rounding']=policy['rounding'];}","for(final k in ['rounding','missingMonthly','absentAsZero','passPercent','showOutcome']){if(policy.containsKey(k))data[k]=policy[k];}}")
+canvas_patch('preview_modules/sajli/lib/records.dart',"""    List<num?> group(String label) => periods
+        .where((p) => p['section'] == label)
+        .map((p) => score(id, subject, p['key'].toString()))
+        .toList();
+    num? mean(String label) {
+      final values = group(label);
+      return weighted(values, List<num>.filled(values.length, 1));
+    }""","""    num? effectiveScore(String period){
+      if(data['absentAsZero']==true&&gradeStatus(id,subject,period)=='absent')return 0;
+      return score(id,subject,period);
+    }
+    List<num?> group(String label) => periods
+        .where((p) => p['section'] == label)
+        .map((p) => effectiveScore(p['key'].toString()))
+        .toList();
+    num? mean(String label) {
+      final mode=data['missingMonthly']??'strict';
+      final values=<num?>[];
+      for(final p in periods.where((p)=>p['section']==label)){
+        final key=p['key'].toString(),value=effectiveScore(key);
+        if(mode=='exemptOnly'&&gradeStatus(id,subject,key)=='exempt')continue;
+        if(mode=='available'&&value==null)continue;
+        values.add(value);
+      }
+      return weighted(values, List<num>.filled(values.length, 1));
+    }""")
+canvas_patch('preview_modules/sajli/lib/records.dart',"  List<({String period, double? percent, int count})> trend(","""  String annualOutcome(String id,String subject){
+    final value=annual(id,subject).finalGrade;
+    if(value==null)return 'غير مكتمل';
+    final configured=data['passPercent'];
+    final threshold=configured is num&&configured.isFinite&&configured>0&&configured<=100?configured:50;
+    return value/maximum(subject)*100>=threshold?'ناجح':'دون حد النجاح';
+  }
+
+  List<({String period, double? percent, int count})> trend(""")
+canvas_patch('preview_modules/sajli/lib/report_data.dart',"            'الدرجة النهائية',","            'الدرجة النهائية',\n            if(records.data['showOutcome']==true)'النتيجة وفق القاعدة',")
+canvas_patch('preview_modules/sajli/lib/report_data.dart',"              number(a.finalGrade),","              number(a.finalGrade),\n              if(records.data['showOutcome']==true)records.annualOutcome(id(s),subject),")
+(root/'lib/record_policy_trial.dart').write_text("""import 'package:flutter/material.dart';
+import 'package:sajli/records.dart' as native;
+import 'local_functional.dart';
+
+class RecordPolicyTrial extends StatefulWidget{
+  const RecordPolicyTrial({super.key,required this.policy});
+  final Map<String,dynamic> policy;
+  @override State<RecordPolicyTrial> createState()=>_RecordPolicyTrialState();
+}
+class _RecordPolicyTrialState extends State<RecordPolicyTrial>{
+  final scores=[60,70,75,80,90,85];
+  final statuses=List<String>.filled(6,'score');
+  static const labels=['درجة أولى للفصل الأول','درجة ثانية للفصل الأول','نصف السنة','درجة أولى للفصل الثاني','درجة ثانية للفصل الثاني','الامتحان النهائي'];
+  @override Widget build(BuildContext context){
+    Widget result;
+    try{
+      const subject='الرياضيات';
+      final data=<String,dynamic>{'subjects':[subject],'periods':[for(var i=0;i<6;i++){'key':'p$i','section':native.groups[const [0,0,1,2,2,3][i]]}],'grades':<String,dynamic>{}};
+      final records=native.Records(data);
+      LocalFunctional.applyRecords(data,widget.policy);
+      for(var i=0;i<scores.length;i++){
+        final status=statuses[i];
+        records.setScore('test',subject,'p$i',status=='missing'?null:scores[i]);
+        if(status=='absent'||status=='exempt')records.setGradeStatus('test',subject,'p$i',status);
+      }
+      final a=records.annual('test',subject);
+      String fmt(num? v)=>v==null?'غير مكتمل':native.arabicDigits(native.numText(v));
+      result=Column(children:[for(final e in {'معدل الفصل الأول':a.first,'نصف السنة':a.mid,'معدل الفصل الثاني':a.second,'السعي':a.effort,'الامتحان النهائي':a.exam,'الدرجة النهائية':a.finalGrade}.entries)ListTile(dense:true,title:Text(e.key),trailing:Text(fmt(e.value),style:const TextStyle(fontWeight:FontWeight.bold))),Text(records.annualOutcome('test',subject),style:Theme.of(context).textTheme.titleMedium)]);
+    }catch(e){result=Text(e.toString(),style:TextStyle(color:Theme.of(context).colorScheme.error));}
+    return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Text('اختبار محرك الدرجات الأصلي',style:Theme.of(context).textTheme.titleMedium),
+      const Text('درجات تجريبية من ١٠٠؛ غيّرها أو اختر غائباً أو معفى أو غير مدخل. تتغير النتيجة مباشرة دون المساس بالسجلات.'),
+      for(var i=0;i<labels.length;i++)ExpansionTile(key:PageStorageKey('trial-$i'),title:Text(labels[i]),subtitle:Text(statuses[i]=='score'?native.arabicDigits(scores[i].toString()):const {'absent':'غائب','exempt':'معفى','missing':'غير مدخل'}[statuses[i]]??''),children:[
+        DropdownButtonFormField<String>(initialValue:statuses[i],decoration:const InputDecoration(labelText:'حالة الدرجة'),items:const [DropdownMenuItem(value:'score',child:Text('درجة')),DropdownMenuItem(value:'absent',child:Text('غائب')),DropdownMenuItem(value:'exempt',child:Text('معفى')),DropdownMenuItem(value:'missing',child:Text('غير مدخل'))],onChanged:(v){if(v!=null)setState(()=>statuses[i]=v);}),
+        if(statuses[i]=='score')Slider(min:0,max:100,divisions:100,value:scores[i].toDouble(),label:scores[i].toString(),onChanged:(v)=>setState(()=>scores[i]=v.round())),
+      ]),
+      const Divider(),result,
+    ])));
+  }
+}
+""",encoding='utf-8')
+canvas_patch('lib/functional_workbench.dart',"import 'local_functional.dart';","import 'local_functional.dart';\nimport 'record_policy_trial.dart';")
+canvas_patch('lib/functional_workbench.dart',"choices('rounding','طريقة التقريب',{'nearest':'أقرب عدد صحيح','floor':'نزولاً','decimal':'منزلة عشرية'})]","choices('rounding','طريقة التقريب',{'nearest':'أقرب عدد صحيح','floor':'نزولاً','decimal':'منزلة عشرية'}),choices('missingMonthly','الدرجات الشهرية الناقصة',{'strict':'لا تحتسب المعدل قبل اكتمالها','exemptOnly':'استبعاد المعفى فقط','available':'احتساب الدرجات المتاحة (تجريبي)'}),flag('absentAsZero','احتساب الغياب صفراً بدلاً من درجة ناقصة'),number('passPercent','حد النجاح النسبي (٪)',1,100),flag('showOutcome','إظهار نتيجة القاعدة في التقرير السنوي'),RecordPolicyTrial(policy:values)]")
+(root/'test/sajli_policy_trial_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import 'package:sajli/records.dart' as native;
+import '../lib/local_functional.dart';
+
+void main(){
+ test('native record policies change only computation, not saved marks',(){
+   final data=<String,dynamic>{'subjects':['رياضيات'],'periods':[for(var i=0;i<5;i++){'key':'p$i','section':native.groups[const [0,0,1,2,3][i]]}],'grades':<String,dynamic>{}};
+   final r=native.Records(data);
+   for(var i=0;i<5;i++){r.setScore('1','رياضيات','p$i',[60,90,80,70,90][i]);}
+   r.setGradeStatus('1','رياضيات','p1','exempt');
+   expect(r.annual('1','رياضيات').finalGrade,isNull);
+   LocalFunctional.applyRecords(data,{'missingMonthly':'exemptOnly','passPercent':90,'showOutcome':true});
+   expect(r.annual('1','رياضيات').first,60);
+   expect(r.annual('1','رياضيات').finalGrade,80);
+   expect(r.annualOutcome('1','رياضيات'),'دون حد النجاح');
+   expect((data['grades'] as Map)['1']['رياضيات']['p1'],90);
+   r.setGradeStatus('1','رياضيات','p1','absent');
+   expect(r.annual('1','رياضيات').finalGrade,isNull);
+   LocalFunctional.applyRecords(data,{'absentAsZero':true,'passPercent':50});
+   expect(r.annual('1','رياضيات').first,30);
+   expect(r.annualOutcome('1','رياضيات'),'ناجح');
+   r.setScore('1','رياضيات','p4',null);
+   expect(r.annual('1','رياضيات').finalGrade,isNull);
+   expect(r.annualOutcome('1','رياضيات'),'غير مكتمل');
+   expect(()=>LocalFunctional.read('records',{'passPercent':0}),throwsFormatException);
+ });
+}
+""",encoding='utf-8')
+print('Studio: original Sajli grade engine and annual report now consume explicit absence/exemption and threshold policy, with live isolated test.')
