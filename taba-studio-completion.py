@@ -979,3 +979,168 @@ void main(){
 s=(root/'pubspec.yaml').read_text()
 s=replace(s,'version: 2.0.0-dev.4+11','version: 2.1.0-dev.1+12')
 write('pubspec.yaml',s)
+
+
+# Extend native crop geometry and comparison without altering existing stored projects.
+s=(root/'lib/model.dart').read_text()
+s=replace(s,'final List<double> quad;\n  final double brightness','final List<double> quad;\n  final String cropShape;\n  final double brightness')
+s=replace(s,'const EditSpec({this.quad=fullQuad,','const EditSpec({this.quad=fullQuad,this.cropShape=\'rectangle\',')
+s=replace(s,'EditSpec copy({List<double>? quad,','EditSpec copy({List<double>? quad,String? cropShape,')
+s=replace(s,'=>EditSpec(quad:quad??this.quad,','=>EditSpec(quad:quad??this.quad,cropShape:cropShape??this.cropShape,')
+s=replace(s,'bool get advancedIdentity=>toneIdentity','bool get advancedIdentity=>cropShape==\'rectangle\'&&toneIdentity')
+s=replace(s,"toJson()=>{'quad':quad,'brightness'","toJson()=>{'quad':quad,'cropShape':cropShape,'brightness'")
+s=replace(s,"factory EditSpec.fromJson(Map<String,dynamic> j)=>EditSpec(quad:","factory EditSpec.fromJson(Map<String,dynamic> j)=>EditSpec(cropShape:const ['circle','ellipse'].contains(j['cropShape'])?j['cropShape'] as String:'rectangle',quad:")
+write('lib/model.dart',s)
+s=(root/'lib/engine.dart').read_text()
+s=replace(s,'List<double> detectQuad(Uint8List data){','''List<double> detectQuad(Uint8List data)=>_detectQuad(data);
+List<double> _detectQuad(Uint8List data,{List<(double,List<double>)>? candidates}){''')
+s=replace(s,'if(minSide<.18||edge/4<.30||score<=bestScore)return;\n    bestScore=score;best=q;','''if(minSide<.18||edge/4<.30)return;
+    if(score>=.41)candidates?.add((score,q));
+    if(score>bestScore){bestScore=score;best=q;}''')
+s=replace(s,'if(e.regions.isNotEmpty)applyRegions(out,e.regions);\n  return im.encodeJpg(out,quality:95);','''if(e.regions.isNotEmpty)applyRegions(out,e.regions);
+  if(e.cropShape=='circle'||e.cropShape=='ellipse'){
+    final rx=e.cropShape=='circle'?math.min(out.width,out.height)/2:out.width/2;
+    final ry=e.cropShape=='circle'?rx:out.height/2;
+    final cx=out.width/2,cy=out.height/2;
+    for(var y=0;y<out.height;y++){for(var x=0;x<out.width;x++){
+      final u=(x+.5-cx)/rx,v=(y+.5-cy)/ry;
+      if(u*u+v*v>1)out.setPixelRgb(x,y,255,255,255);
+    }}
+  }
+  return im.encodeJpg(out,quality:95);''')
+s+='''
+double quadOverlap(List<double> a,List<double> b){
+  double l(List<double> q)=>[q[0],q[2],q[4],q[6]].reduce(math.min);
+  double r(List<double> q)=>[q[0],q[2],q[4],q[6]].reduce(math.max);
+  double t(List<double> q)=>[q[1],q[3],q[5],q[7]].reduce(math.min);
+  double bot(List<double> q)=>[q[1],q[3],q[5],q[7]].reduce(math.max);
+  final overlap=math.max(0.0,math.min(r(a),r(b))-math.max(l(a),l(b)))*math.max(0.0,math.min(bot(a),bot(b))-math.max(t(a),t(b)));
+  final area=math.min((r(a)-l(a))*(bot(a)-t(a)),(r(b)-l(b))*(bot(b)-t(b)));
+  return area<=0?1:overlap/area;
+}
+List<List<double>> detectDocuments(Uint8List bytes){
+  final candidates=<(double,List<double>)>[];
+  _detectQuad(bytes,candidates:candidates);
+  candidates.sort((a,b)=>b.$1.compareTo(a.$1));
+  final result=<List<double>>[];
+  for(final entry in candidates){
+    if(result.length>=6)break;
+    if(result.every((q)=>quadOverlap(q,entry.$2)<.20))result.add(entry.$2);
+  }
+  result.sort((a,b)=>((a[1]+a[3])/2-(b[1]+b[3])/2).abs()>.15?((a[1]+a[3])/2).compareTo((b[1]+b[3])/2):b[0].compareTo(a[0]));
+  return result;
+}
+// Estimate the central gutter of an open book; fall back to the middle when the signal is weak.
+double estimateBookGutter(Uint8List bytes){
+  final raw=decode(bytes),small=im.copyResize(raw,width:180);
+  if(small.height<20)return .5;
+  final scores=<double>[];
+  for(var x=0;x<small.width;x++){
+    var sum=0.0;
+    for(var y=small.height~/8;y<small.height*7~/8;y++){sum+=small.getPixel(x,y).luminance;}
+    scores.add(sum/(small.height*7~/8-small.height~/8));
+  }
+  final center=scores.length~/2;
+  var best=center;
+  for(var x=(scores.length*.38).round();x<(scores.length*.62).round();x++){
+    final local=(scores[x-1]+scores[x]+scores[x+1])/3;
+    final current=(scores[best-1]+scores[best]+scores[best+1])/3;
+    if(local<current)best=x;
+  }
+  final average=scores.reduce((a,b)=>a+b)/scores.length;
+  return average-(scores[best-1]+scores[best]+scores[best+1])/3>20?best/(scores.length-1):.5;
+}
+'''
+write('lib/engine.dart',s)
+s=(root/'lib/main.dart').read_text()
+s=replace(s,'var initial=scanModeEdit(mode);final previous=<List<double>>[];','''var initial=scanModeEdit(mode);
+    final gutter=mode==ScanMode.book?await compute(estimateBookGutter,bytes):.5;
+    if(mode==ScanMode.book)initial=initial.copy(quad:[gutter,0,1,0,1,1,gutter,1]);
+    final previous=<List<double>>[];''')
+s=replace(s,'initial=scanModeEdit(mode,second:true);continue;','initial=scanModeEdit(mode,second:true).copy(quad:[0,0,gutter,0,gutter,1,0,1]);continue;')
+# Surface accurate print dimensions without stretching or silently substituting an official photo size.
+write('lib/main.dart',s)
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,'  void chooseRatio(double ratio){','''  Future<void> suggestMultiple()async{
+    if(busy||thumb==null)return;
+    setState(()=>busy=true);
+    try{
+      final detected=await compute(detectDocuments,thumb!);
+      if(!mounted)return;
+      final available=detected.where((q)=>widget.previous.every((p)=>quadOverlap(q,p)<.20)).toList();
+      setState(()=>busy=false);
+      if(available.isEmpty){setState(()=>previewError='لم تُكتشف حدود منفصلة موثوقة؛ استخدم القص اليدوي.');return;}
+      final chosen=await showDialog<int>(context:context,builder:(ctx)=>AlertDialog(title:Text('المستندات المكتشفة: '+available.length.toString()),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('اختر مستنداً ثم راجع حدوده قبل الاعتماد. يمكنك إضافة وقص مستند آخر من الصورة نفسها.'),
+        for(var i=0;i<available.length;i++)ListTile(leading:const Icon(Icons.crop),title:Text('مستند '+(i+1).toString()),subtitle:Text('موضع أفقي '+(available[i][0]*100).round().toString()+'٪'),onTap:()=>Navigator.pop(ctx,i))
+      ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء'))]));
+      if(!mounted||chosen==null)return;
+      changeSpec(()=>spec=spec.copy(quad:available[chosen]));manual();
+    }catch(e){if(mounted)setState(()=>previewError='تعذر اكتشاف المستندات: $e');}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  void chooseShape(String shape){
+    final img=image;if(img==null)return;
+    changeSpec(()=>spec=spec.copy(cropShape:shape,quad:shape=='circle'?ratioQuad(spec.quad,img.width,img.height,1):spec.quad));
+  }
+  Future<void> compareSlider()async{
+    final data=thumb;if(busy||data==null)return;
+    final chosen=spec;
+    setState(()=>busy=true);
+    try{
+      final before=await compute(processImage,ProcessRequest(data,chosen.toneFrom(const EditSpec()).copy(regions:[])));
+      final after=await compute(processImage,ProcessRequest(data,chosen));
+      if(!mounted)return;
+      setState(()=>busy=false);
+      var split=.5;
+      await showDialog<void>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
+        title:const Text('مقارنة قبل وبعد'),
+        content:SizedBox(width:340,child:Column(mainAxisSize:MainAxisSize.min,children:[
+          AspectRatio(aspectRatio:1,child:Stack(fit:StackFit.expand,children:[
+            Image.memory(after,fit:BoxFit.contain),
+            ClipRect(clipper:_CompareClip(split),child:Image.memory(before,fit:BoxFit.contain)),
+            LayoutBuilder(builder:(ctx,c)=>Stack(children:[Positioned(left:(c.maxWidth*split-1).clamp(0.0,math.max(0.0,c.maxWidth-2)).toDouble(),top:0,bottom:0,child:Container(width:2,color:Colors.tealAccent))]))
+          ])),
+          Slider(value:split,onChanged:(v)=>update(()=>split=v)),
+          const Text('حرّك الفاصل لمقارنة المعالجة؛ اليسار قبل واليمين بعد.')
+        ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق'))]
+      )));
+    }catch(e){if(mounted)setState(()=>previewError='تعذر إنشاء المقارنة: $e');}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  void chooseRatio(double ratio){''')
+s=replace(s,"const Text('تطبيق إطار مستطيل بالنسب المحددة؛ يمكنك تعديل الحدود بعد ذلك.'),","""const Text('تطبيق إطار مستطيل بالنسب المحددة؛ يمكنك تعديل الحدود بعد ذلك.'),
+    Wrap(spacing:6,children:[for(final e in const [('rectangle','مستطيل / حر'),('circle','دائري'),('ellipse','بيضاوي')])ChoiceChip(label:Text(e.$2),selected:spec.cropShape==e.$1,onSelected:busy||image==null?null:(_)=>chooseShape(e.$1))]),
+    OutlinedButton.icon(onPressed:busy||thumb==null?null:suggestMultiple,icon:const Icon(Icons.document_scanner_outlined),label:const Text('اكتشاف عدة مستندات')),""")
+s=replace(s,"const Text('تُطبق إعدادات الألوان فقط مع إبقاء القص والأقنعة الحالية.'),","""const Text('تُطبق إعدادات الألوان فقط مع إبقاء القص والأقنعة الحالية.'),
+    OutlinedButton.icon(onPressed:busy||thumb==null?null:compareSlider,icon:const Icon(Icons.compare_outlined),label:const Text('مقارنة بسحب الفاصل')),""")
+s+='''
+class _CompareClip extends CustomClipper<Rect>{
+  final double split;const _CompareClip(this.split);
+  @override Rect getClip(Size size)=>Rect.fromLTWH(0,0,size.width*split,size.height);
+  @override bool shouldReclip(covariant _CompareClip oldClipper)=>oldClipper.split!=split;
+}
+'''
+write('lib/editor.dart',s)
+# Check new geometry and legacy compatibility.
+s=(root/'test/studio_21_test.dart').read_text()
+s=replace(s,"import 'dart:typed_data';","import 'dart:typed_data';\nimport 'package:image/image.dart' as im;")
+s=replace(s,"  test('actual size ID faces fit on one sheet',(){","""  test('ellipse masks pixels outside its outline and survives serialization',(){
+    final image=im.Image(width:100,height:80,numChannels:3);
+    im.fill(image,color:im.ColorRgb8(20,20,20));
+    final e=const EditSpec(cropShape:'ellipse');
+    final result=decode(processImage(ProcessRequest(im.encodeJpg(image),e)));
+    expect(result.getPixel(0,0).luminance,greaterThan(230));
+    expect(result.getPixel(50,40).luminance,lessThan(40));
+    expect(EditSpec.fromJson(e.toJson()).cropShape,'ellipse');
+    expect(EditSpec.fromJson(const EditSpec().toJson()..remove('cropShape')).cropShape,'rectangle');
+  });
+  test('gutter detection falls back on uniform paper',(){
+    final image=im.Image(width:180,height:100,numChannels:3);im.fill(image,color:im.ColorRgb8(220,220,220));
+    expect(estimateBookGutter(im.encodeJpg(image)),.5);
+  });
+  test('actual size ID faces fit on one sheet',(){""")
+write('test/studio_21_test.dart',s)
+s=(root/'pubspec.yaml').read_text()
+s=replace(s,'version: 2.1.0-dev.1+12','version: 2.1.0-dev.2+13')
+write('pubspec.yaml',s)
