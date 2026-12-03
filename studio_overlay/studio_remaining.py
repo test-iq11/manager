@@ -178,6 +178,114 @@ rep(p,"void main() {","""void main() {
     expect((a['rows'] as List).length,3);
   });""")
 
+# Persistent relationship definitions: validate in the real workspace contract.
+p='lib/advanced_forms_model.dart'
+rep(p,"    return d;","""    for(final p in pages){
+      for(final relation in maps(p['relations']??[])){
+        final related=pages.where((q)=>q['id']==relation['target']).toList();
+        if(related.length!=1||related.single['id']==p['id'])throw const FormatException('وجهة علاقة غير صالحة');
+        final local=maps(p['fields']).firstWhere((f)=>f['id']==relation['left']);
+        final remote=maps(related.single['fields']).where((f)=>f['id']==relation['right']).toList();
+        if(remote.length!=1||remote.single['type']!=local['type'])throw const FormatException('حقل علاقة غير صالح');
+      }
+    }
+    return d;""")
+rep(p,"    PrintTemplate.read(p);","""    final relations=p['relations']??[];
+    if(relations is! List||relations.length>20)throw const FormatException('تعريف العلاقات غير صالح');
+    final relationIds=<String>{};
+    for(final raw in relations){
+      if(raw is! Map||raw.keys.any((k)=>!['id','name','target','left','right'].contains(k))||
+         !id(raw['id'])||!relationIds.add(raw['id'] as String)||!text(raw['name'],80)||!id(raw['target'])||
+         !id(raw['right'])||!['text','number'].contains(byId[raw['left']]?['type']))throw const FormatException('علاقة غير صالحة');
+    }
+    PrintTemplate.read(p);""")
+p='lib/batch_records.dart'
+rep(p,"  static List<Map<String, dynamic>> matching(","""  static Map<String,dynamic> copyRelated(Map source,Map target,String left,String right,String destination,String remote){
+    final local=fields(source)[destination],other=fields(target)[remote];
+    if(local==null||other==null||local['type']!=other['type']||!['text','number'].contains(local['type'])||destination==left)
+      throw const FormatException('اختر حقلاً من النوع نفسه دون تعديل مفتاح الربط');
+    final joined=join(source,target,left,right);
+    if(joined.isEmpty||joined.any((r)=>r['status']!='matched'||!(r['values'] as Map).containsKey(remote)))throw const FormatException('أُلغي النقل: علاقات ناقصة أو متعارضة');
+    final lookup={for(final r in joined)r['sourceId']:r['values'] as Map};
+    final next=AdvancedForms.copy(source);
+    for(final row in AdvancedForms.maps(next['rows'])){
+      final values=Map<String,dynamic>.from(row['values'] as Map);
+      values[destination]=lookup[row['id']]![remote];
+      final applied=RowWorkflow.run(source,values,event:'update');
+      AdvancedForms.validateRow(source,applied.values);
+      row['values']=applied.values;
+    }
+    AdvancedForms.validatePage(next);
+    return next;
+  }
+  static List<Map<String, dynamic>> matching(""")
+rep(p,"onPressed:widget.relatedPages.isEmpty?null:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>RelationQueryPage(source:widget.page,targets:widget.relatedPages)))","""onPressed:widget.relatedPages.isEmpty?null:()async{
+          final next=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>RelationQueryPage(source:widget.page,targets:widget.relatedPages)));
+          if(next!=null&&mounted)Navigator.pop(context,next);
+        }""")
+rep(p,"  int targetIndex=0;\n  String? left,right;","""  int targetIndex=0;
+  String? left,right,destination,remote;
+  late final draft=AdvancedForms.copy(widget.source);
+  List<Map<String,dynamic>> get profiles=>AdvancedForms.maps(draft.putIfAbsent('relations',()=> <dynamic>[]));
+  Map<String,dynamic>? copyPreview;
+  bool changed=false;
+  void selectProfile(Map profile){
+    final index=widget.targets.indexWhere((p)=>p['id']==profile['target']);
+    if(index<0)return;
+    setState((){targetIndex=index;left=profile['left'] as String;right=profile['right'] as String;reset();});
+    run();
+  }
+  Future<void> addProfile() async{
+    if(left==null||right==null||profiles.length>=20||result==null)return;
+    var name='';
+    final accepted=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('اسم العلاقة'),content:TextFormField(maxLength:80,onChanged:(v)=>name=v),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('إضافة'))]));
+    if(accepted!=true||!mounted||name.trim().isEmpty)return;
+    setState((){profiles.add({'id':AdvancedForms.newId('relation'),'name':name.trim(),'target':target['id'],'left':left,'right':right});changed=true;copyPreview=null;});
+  }
+  void previewCopy(){
+    try{final next=BatchRecords.copyRelated(draft,target,left!,right!,destination!,remote!);setState((){copyPreview=next;error='';});}
+    catch(e){setState((){copyPreview=null;error=e.toString();});}
+  }
+  Future<void> commitCopy()async{
+    final next=copyPreview;if(next==null)return;
+    final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('اعتماد نقل البيانات؟'),content:const Text('يُحفظ الجدول الحالي فقط بعد نسخة احتياطية وتحقق كامل. لا يعدل الجدول المرتبط.'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('اعتماد'))]));
+    if(ok==true&&mounted)Navigator.pop(context,next);
+  }""")
+rep(p,"  void reset(){result=null;error='';}","  void reset(){result=null;error='';destination=null;remote=null;copyPreview=null;}")
+rep(p,"try{final rows=BatchRecords.join(widget.source,target,left!,right!);setState((){result=rows;error='';});}","try{final rows=BatchRecords.join(draft,target,left!,right!);setState((){result=rows;error='';copyPreview=null;});}")
+rep(p,"const Text('مطابقة السجلات بين جدولين دون تعديل البيانات. المفاتيح المكررة تظهر كتعارض، ولا تُختار نتيجة عشوائية.'),","""const Text('علاقات محفوظة بمعرفات ثابتة. اختبر الربط دون تعديل، ثم انقل قيمة مرتبطة بعد التحقق من جميع السجلات.'),
+        for(final profile in profiles)Card(child:ListTile(title:Text(profile['name'].toString()),onTap:()=>selectProfile(profile),trailing:IconButton(icon:const Icon(Icons.delete_outline),onPressed:()=>setState((){profiles.remove(profile);changed=true;copyPreview=null;})))),
+        if(changed)FilledButton.icon(onPressed:()=>Navigator.pop(context,draft),icon:const Icon(Icons.save),label:const Text('حفظ تعريفات العلاقات')),""")
+rep(p,"          if(rows.length>100)const Text('تُعرض أول ١٠٠ نتيجة، والعداد يشمل جميع السجلات.'),","""          if(rows.length>100)const Text('تُعرض أول ١٠٠ نتيجة، والعداد يشمل جميع السجلات.'),
+          OutlinedButton.icon(onPressed:profiles.length<20?addProfile:null,icon:const Icon(Icons.bookmark_add_outlined),label:const Text('حفظ العلاقة باسم')),
+          const Divider(),
+          Text('نقل قيمة مرتبطة إلى الجدول الحالي',style:Theme.of(context).textTheme.titleMedium),
+          pick('الحقل المحلي المستهدف',destination,BatchRecords.relationFields(draft)..remove(left),(v)=>setState((){destination=v;remote=null;copyPreview=null;})),
+          pick('حقل القيمة من الجدول المرتبط',remote,BatchRecords.relationFields(target)..removeWhere((_,f)=>f['type']!=leftFields[destination]?['type']),(v)=>setState((){remote=v;copyPreview=null;})),
+          FilledButton.tonalIcon(onPressed:destination==null||remote==null?null:previewCopy,icon:const Icon(Icons.calculate_outlined),label:const Text('اختبار نقل القيم')),
+          if(copyPreview!=null)...[
+            Text('نتيجة النقل — '+AdvancedForms.maps(copyPreview!['rows']).length.toString()+' سجل'),
+            for(final row in AdvancedForms.maps(copyPreview!['rows']).take(20))ListTile(title:Text(row['id'].toString()),subtitle:Text(AdvancedForms.display((row['values'] as Map)[destination]))),
+            FilledButton.icon(onPressed:commitCopy,icon:const Icon(Icons.save),label:const Text('حفظ النقل بعد النسخ الاحتياطي')),
+          ],""")
+p='test/batch_records_test.dart'
+rep(p,"  test('query matches only selected numeric rows', () {","""  test('persistent relationship schema and typed atomic copying',(){
+    final a=sample()..['id']='page_source',b=sample()..['id']='page_target';
+    a['relations']=[{'id':'relation_one','name':'مطابقة','target':b['id'],'left':'grade','right':'grade'}];
+    final doc={'schema':1,'pages':[a,b]};
+    expect(AdvancedForms.decode(AdvancedForms.encode(doc))['pages'][0]['relations'],a['relations']);
+    b['rows'][0]['values']['group']='ج';
+    final next=BatchRecords.copyRelated(a,b,'grade','grade','group','group');
+    expect(next['rows'][0]['values']['group'],'ج');
+    expect(a['rows'][0]['values']['group'],'أ');
+    (b['rows'] as List).removeLast();
+    expect(()=>BatchRecords.copyRelated(a,b,'grade','grade','group','group'),throwsFormatException);
+    expect(a['rows'][0]['values']['group'],'أ');
+    a['relations'][0]['right']='missing';
+    expect(()=>AdvancedForms.encode(doc),throwsFormatException);
+  });
+  test('query matches only selected numeric rows', () {""")
+
 # Add explicit native destinations for the teacher hub instead of forwarding
 # unrelated tools to the same section landing screen.
 p='lib/native_actions.dart'
@@ -435,12 +543,17 @@ def canvas_patch(name,before,after):
     if src.count(before)!=1:raise AssertionError('Canvas anchor: '+name+' '+before[:100])
     target.write_text(src.replace(before,after,1),encoding='utf-8')
 
-canvas_patch('lib/print_template.dart',"'subtitle':'','footer':'','font':", "'subtitle':'','footer':'','canvasHeight':120,'canvas':<dynamic>[],'font':")
-canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)", """    final height=t['canvasHeight'], blocks=t['canvas'];
+canvas_patch('lib/print_template.dart',"'subtitle':'','footer':'','font':", "'subtitle':'','footer':'','canvasHeight':120,'canvas':<dynamic>[],'canvasRepeat':false,'canvasSnap':false,'font':")
+canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)", """    if(t['canvasRepeat'] is! bool||t['canvasSnap'] is! bool)throw const FormatException('إعدادات شبكة التصميم غير صالحة');
+    final height=t['canvasHeight'], blocks=t['canvas'];
     if(height is! int||height<60||height>240||blocks is! List||blocks.length>12)throw const FormatException('مساحة التصميم غير صالحة');
     for(final raw in blocks){
-      if(raw is! Map||!const {'kind','x','y','w','h','text','rowId','fieldId'}.containsAll(raw.keys)||!['text','image','field','rectangle'].contains(raw['kind']))throw const FormatException('عنصر تصميم غير صالح');
+      if(raw is! Map||!const {'kind','x','y','w','h','text','rowId','fieldId','color','fontSize','align','border'}.containsAll(raw.keys)||!['text','image','field','rectangle'].contains(raw['kind']))throw const FormatException('عنصر تصميم غير صالح');
       for(final key in ['x','y','w','h']){if(raw[key] is! int)throw const FormatException('إحداثيات غير صالحة');}
+      if(raw.containsKey('color')&&(raw['color'] is! String||!RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(raw['color'] as String)))throw const FormatException('لون عنصر غير صالح');
+      if(raw.containsKey('fontSize')&&(raw['fontSize'] is! int||(raw['fontSize'] as int)<8||(raw['fontSize'] as int)>32))throw const FormatException('حجم خط العنصر غير صالح');
+      if(raw.containsKey('align')&&!['left','center','right'].contains(raw['align']))throw const FormatException('محاذاة غير صالحة');
+      if(raw.containsKey('border')&&(raw['border'] is! int||(raw['border'] as int)<1||(raw['border'] as int)>4))throw const FormatException('حدود غير صالحة');
       final x=raw['x'] as int,y=raw['y'] as int,w=raw['w'] as int,h=raw['h'] as int;
       if(x<0||y<0||w<10||h<15||x+w>100||y+h>100)throw const FormatException('عنصر خارج مساحة التصميم');
       if(raw['kind']=='text'){
@@ -458,6 +571,8 @@ canvas_patch('lib/advanced_forms_export.dart',"    doc.addPage(pw.MultiPage(page
     pw.Widget canvasBlock(Map b){
       double part(String k)=>(b[k] as int)/100;
       final w=usable*part('w'),h=canvasHeight*part('h');
+      final color=b['color'] is String?PdfColor.fromInt(0xff000000|int.parse((b['color'] as String).substring(1),radix:16)):c('bodyColor');
+      final alignment=switch(b['align']){'left'=>pw.TextAlign.left,'right'=>pw.TextAlign.right,_=>pw.TextAlign.center};
       pw.Widget child;
       if(b['kind']=='image'){
         final ri=AdvancedForms.maps(p['rows']).indexWhere((r)=>r['id']==b['rowId']);
@@ -465,20 +580,23 @@ canvas_patch('lib/advanced_forms_export.dart',"    doc.addPage(pw.MultiPage(page
         final found=pics.where((item)=>item.media.row==ri+1&&item.media.column==ci&&ri>=0&&ci>=0);
         child=found.isEmpty?pw.Text('الصورة غير متاحة',style:pw.TextStyle(fontSize:9)):pw.Image(pw.MemoryImage(found.first.png),width:w,height:h,fit:pw.BoxFit.contain);
       }else if(b['kind']=='rectangle'){
-        child=pw.Container(width:w,height:h,decoration:pw.BoxDecoration(border:pw.Border.all(color:c('bodyColor'),width:1)));
+        child=pw.Container(width:w,height:h,decoration:pw.BoxDecoration(border:pw.Border.all(color:color,width:(b['border'] as int? ?? 1).toDouble())));
       }else{
         var content=b['text']?.toString()??'';
         if(b['kind']=='field'){
           final rows=AdvancedForms.maps(p['rows']).where((r)=>r['id']==b['rowId']);
           final fields=PrintTemplate.fields(p).where((f)=>f['id']==b['fieldId']&&!['image','file','attachment'].contains(f['type']));
-          content=rows.isEmpty||fields.isEmpty?'الحقل غير متاح':AdvancedForms.display((rows.first['values'] as Map)[b['fieldId']]);
+          final allFields=AdvancedForms.maps(p['fields']);
+          final values=rows.isEmpty?null:rows.first['values'] as Map;
+          content=values==null||fields.isEmpty||!AdvancedForms.visible(fields.first,values,allFields)?'الحقل غير متاح':AdvancedForms.display(AdvancedForms.value(fields.first,values,allFields));
         }
-        child=pw.Text(content,maxLines:3,style:pw.TextStyle(fontSize:math.min(n('fontSize'),h/3),color:c('bodyColor')),textAlign:pw.TextAlign.center);
+        child=pw.Text(content,maxLines:3,style:pw.TextStyle(fontSize:math.min((b['fontSize'] as int?)?.toDouble()??n('fontSize'),h/3),color:color),textAlign:alignment);
       }
       return pw.Positioned(left:usable*part('x'),top:canvasHeight*part('y'),child:pw.Container(width:w,height:h,alignment:pw.Alignment.center,child:child));
     }
-    doc.addPage(pw.MultiPage(pageFormat:""")
-canvas_patch('lib/advanced_forms_export.dart',"pw.SizedBox(height:12),pw.Table(", """if(blocks.isNotEmpty)pw.Container(width:usable,height:canvasHeight,child:pw.Stack(children:[for(final b in blocks)canvasBlock(b)])),pw.SizedBox(height:12),pw.Table(""")
+    pw.Widget canvas()=>pw.Container(width:usable,height:canvasHeight,child:pw.Stack(children:[for(final b in blocks)canvasBlock(b)]));
+    doc.addPage(pw.MultiPage(header:t['canvasRepeat']==true&&blocks.isNotEmpty?(_)=>canvas():null,pageFormat:""")
+canvas_patch('lib/advanced_forms_export.dart',"pw.SizedBox(height:12),pw.Table(", """if(blocks.isNotEmpty&&t['canvasRepeat']!=true)canvas(),pw.SizedBox(height:12),pw.Table(""")
 canvas_patch('lib/print_template_page.dart',"import 'print_template.dart';","import 'print_template.dart';\nimport 'print_media.dart';")
 canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fields=>", """  List<Map> get blocks=>(t['canvas'] as List).cast<Map>();
   int selected=-1;
@@ -534,16 +652,21 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
     return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Text('مساحة تصميم حرة — PDF',style:Theme.of(context).textTheme.titleMedium),
       const Text('اسحب النصوص والصور والإطارات والحقول المرتبطة بالسجلات فوق الجدول. ترتيب الطبقات يطبق في ملف PDF فقط.'),
-      number('canvasHeight','ارتفاع مساحة التصميم (نقطة)'),
+      number('canvasHeight','ارتفاع مساحة التصميم (نقطة)'),flag('canvasRepeat','تكرار التصميم أعلى جميع الصفحات'),flag('canvasSnap','محاذاة على شبكة ٥٪'),
       LayoutBuilder(builder:(context,box){
         final width=box.maxWidth;
         return SizedBox(height:height,child:Stack(clipBehavior:Clip.hardEdge,children:[
           Positioned.fill(child:DecoratedBox(decoration:BoxDecoration(border:Border.all(color:Theme.of(context).colorScheme.outline),color:Theme.of(context).colorScheme.surface))),
+          if(t['canvasSnap']==true)...[
+            for(var j=1;j<20;j++)Positioned(left:width*j/20,top:0,bottom:0,child:IgnorePointer(child:Container(width:0.5,color:Theme.of(context).dividerColor))),
+            for(var j=1;j<20;j++)Positioned(top:height*j/20,left:0,right:0,child:IgnorePointer(child:Container(height:0.5,color:Theme.of(context).dividerColor))),
+          ],
           for(var i=0;i<blocks.length;i++)Positioned(
             left:width*(blocks[i]['x'] as int)/100,top:height*(blocks[i]['y'] as int)/100,
             width:width*(blocks[i]['w'] as int)/100,height:height*(blocks[i]['h'] as int)/100,
             child:GestureDetector(
               onTap:()=>_edit(()=>selected=i),
+              onPanEnd:(_){if(t['canvasSnap']==true)_edit((){final b=blocks[i];for(final entry in {'x':'w','y':'h'}.entries){b[entry.key]=(((b[entry.key] as int)/5).round()*5).clamp(0,100-(b[entry.value] as int)).toInt();}});},
               onPanUpdate:(d)=>_edit((){
                 selected=i;final b=blocks[i];
                 b['x']=((b['x'] as int)+d.delta.dx*100/width).round().clamp(0,100-(b['w'] as int)).toInt();
@@ -571,6 +694,10 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
       ]),
       if(chosen!=null)...[
         if(chosen['kind']=='text')TextFormField(key:ObjectKey(chosen),initialValue:chosen['text'] as String,maxLength:100,onChanged:(v)=>_edit(()=>chosen['text']=v)),
+        DropdownButtonFormField<String>(key:ValueKey('align-'+selected.toString()),initialValue:(chosen['align'] as String?)??'center',decoration:const InputDecoration(labelText:'محاذاة النص'),items:const [DropdownMenuItem(value:'right',child:Text('يمين')),DropdownMenuItem(value:'center',child:Text('وسط')),DropdownMenuItem(value:'left',child:Text('يسار'))],onChanged:(v){if(v!=null)_edit(()=>chosen['align']=v);}),
+        ListTile(title:const Text('حجم خط العنصر'),subtitle:Slider(value:((chosen['fontSize'] as int?)??10).toDouble(),min:8,max:32,divisions:24,onChanged:(v)=>_edit(()=>chosen['fontSize']=v.round()))),
+        if(chosen['kind']=='rectangle')ListTile(title:const Text('سمك الإطار'),subtitle:Slider(value:((chosen['border'] as int?)??1).toDouble(),min:1,max:4,divisions:3,onChanged:(v)=>_edit(()=>chosen['border']=v.round()))),
+        Wrap(spacing:8,children:[for(final value in ['#222222','#2563EB','#15803D','#B91C1C','#7E22CE','#FFFFFF'])ChoiceChip(label:CircleAvatar(radius:9,backgroundColor:Color(0xff000000|int.parse(value.substring(1),radix:16))),selected:chosen['color']==value,onSelected:(_)=>_edit(()=>chosen['color']=value))]),
         coordinate('x','الموضع الأفقي',0,100-(chosen['w'] as int)),
         coordinate('y','الموضع العمودي',0,100-(chosen['h'] as int)),
         coordinate('w','العرض',10,100-(chosen['x'] as int)),
@@ -588,6 +715,8 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
  final p=mediaPage();
  final t=p['printTemplate'] as Map;
  t['canvasHeight']=100;
+ t['canvasRepeat']=true;
+ t['canvasSnap']=true;
  t['canvas']=[{'kind':'text','x':5,'y':5,'w':60,'h':30,'text':'عنوان حر'},{'kind':'image','x':65,'y':5,'w':30,'h':80,'rowId':(p['rows'] as List).first['id'],'fieldId':(p['fields'] as List).first['id']}];
  AdvancedForms.validatePage(p);
  (t['canvas'] as List).insert(0,{'kind':'rectangle','x':0,'y':0,'w':100,'h':100});
