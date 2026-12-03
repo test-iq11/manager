@@ -1144,3 +1144,224 @@ write('test/studio_21_test.dart',s)
 s=(root/'pubspec.yaml').read_text()
 s=replace(s,'version: 2.1.0-dev.1+12','version: 2.1.0-dev.2+13')
 write('pubspec.yaml',s)
+
+
+# Studio 2.1 completion: conservative local obstruction checks, text orientation and pinch crop.
+# Preserve the existing templates entry position so it is reachable on small screens.
+s=(root/'lib/main.dart').read_text()
+s=replace(s,"const SectionTitle('القوالب والطباعة'),panel(title:'استوديو المستمسكات',icon:Icons.badge_outlined,color:const Color(0xff327a78),subtitle:'الوجهين • القياسات • الصور الشخصية',onTap:()=>run(identityStudio)),const SizedBox(height:8),Row(children:","const SectionTitle('القوالب والطباعة'),Row(children:")
+s=replace(s,"const SectionTitle('المشاريع والأدوات'),panel(title:'مشاريعي'","const SizedBox(height:8),panel(title:'استوديو المستمسكات',icon:Icons.badge_outlined,color:const Color(0xff327a78),subtitle:'الوجهين • القياسات • الصور الشخصية',onTap:()=>run(identityStudio)),const SectionTitle('المشاريع والأدوات'),panel(title:'مشاريعي'")
+# Ensure both actual controls are exercised, including the new entry, instead of relying on offscreen lazy-list children.
+s=replace(s,"var name=presets.keys.first;\n    var mode='faces';","var name=presets.keys.first;\n    var mode='faces';") if False else s
+write('lib/main.dart',s)
+
+s=(root/'lib/scan_quality.dart').read_text()
+s=replace(s,'final double mean,contrast,sharpness,coverage;\n  const ScanQuality(this.mean,this.contrast,this.sharpness,this.coverage);','''final double mean,contrast,sharpness,coverage;
+  final bool possibleObstruction;
+  const ScanQuality(this.mean,this.contrast,this.sharpness,this.coverage,{this.possibleObstruction=false});''')
+s=replace(s,"blurred?'قد تكون الصورة غير واضحة':'';","blurred?'قد تكون الصورة غير واضحة':possibleObstruction?'قد يوجد إصبع أو جسم يغطي جزءاً من المستند':'';")
+s=replace(s,'ScanQuality assessLuma(Uint8List pixels,int w,int h){','ScanQuality assessLuma(Uint8List pixels,int w,int h,{Uint8List? skinMask}){')
+s=replace(s,'return ScanQuality(sum/pixels.length,(hi-lo).toDouble(),lap/((w-2)*(h-2)),different/pixels.length);','return ScanQuality(sum/pixels.length,(hi-lo).toDouble(),lap/((w-2)*(h-2)),different/pixels.length,possibleObstruction:possiblePageObstruction(pixels,w,h,skinMask:skinMask));')
+s=replace(s,'final p=Uint8List(s.width*s.height);','final p=Uint8List(s.width*s.height),skin=Uint8List(s.width*s.height);')
+s=replace(s,'p[y*s.width+x]=s.getPixel(x,y).luminance.round().clamp(0,255);','''final pixel=s.getPixel(x,y);
+    p[y*s.width+x]=pixel.luminance.round().clamp(0,255);
+    skin[y*s.width+x]=skinLikeRgb(pixel.r.toDouble(),pixel.g.toDouble(),pixel.b.toDouble())?1:0;''')
+s=replace(s,'return assessLuma(p,s.width,s.height);','return assessLuma(p,s.width,s.height,skinMask:skin);')
+s+='''
+// Local, conservative heuristic: a large connected coloured/dark region intruding
+// into a bright page from its edge. Not a semantic hand or object classifier.
+bool skinLikeRgb(double r,double g,double b){
+  final max=math.max(r,math.max(g,b)),min=math.min(r,math.min(g,b));
+  return r>55&&g>28&&b>15&&r>g*1.10&&g>=b*.85&&r-b>18&&max-min>22;
+}
+bool possiblePageObstruction(Uint8List pixels,int w,int h,{Uint8List? skinMask}){
+  if(w<12||h<12||pixels.length!=w*h)return false;
+  // Infer a bright document bounding rectangle from sufficiently bright scan lines.
+  var l=w,r=-1,t=h,b=-1;
+  for(var y=0;y<h;y++){
+    var count=0;
+    for(var x=0;x<w;x++){if(pixels[y*w+x]>170)count++;}
+    if(count>=w*.25){t=math.min(t,y);b=math.max(b,y);}
+  }
+  for(var x=0;x<w;x++){
+    var count=0;
+    for(var y=0;y<h;y++){if(pixels[y*w+x]>170)count++;}
+    if(count>=h*.25){l=math.min(l,x);r=math.max(r,x);}
+  }
+  if(r-l<w*.35||b-t<h*.35)return false;
+  final area=(r-l+1)*(b-t+1),visited=Uint8List(w*h);
+  final band=math.max(1,math.min(r-l,b-t)~/15);
+  bool skin(int i)=>skinMask!=null&&skinMask.length==pixels.length&&skinMask[i]!=0;
+  bool candidate(int i)=>pixels[i]<105||skin(i);
+  for(var y=t;y<=b;y++){for(var x=l;x<=r;x++){
+    final i=y*w+x;if(visited[i]!=0||!candidate(i))continue;
+    final queue=<int>[i];visited[i]=1;
+    var edge=false,interior=0,skinCount=0,minX=x,maxX=x,minY=y,maxY=y;
+    for(var k=0;k<queue.length;k++){
+      final pos=queue[k],px=pos%w,py=pos~/w;
+      if(px-l<=band||r-px<=band||py-t<=band||b-py<=band)edge=true;
+      if(px-l>band&&r-px>band&&py-t>band&&b-py>band)interior++;
+      if(skin(pos))skinCount++;
+      minX=math.min(minX,px);maxX=math.max(maxX,px);minY=math.min(minY,py);maxY=math.max(maxY,py);
+      for(final n in [if(px>l)pos-1,if(px<r)pos+1,if(py>t)pos-w,if(py<b)pos+w]){
+        if(visited[n]==0&&candidate(n)){visited[n]=1;queue.add(n);}
+      }
+    }
+    final solid=queue.length/((maxX-minX+1)*(maxY-minY+1));
+    final minArea=skinCount>queue.length*.35?.022:.045;
+    if(edge&&interior>area*.012&&queue.length>area*minArea&&solid>.48&&maxX-minX>=2&&maxY-minY>=2)return true;
+  }}
+  return false;
+}
+
+class TextAxisEstimate{
+  final bool? sideways;
+  final double confidence;
+  const TextAxisEstimate(this.sideways,this.confidence);
+}
+// Text-line projection estimates the text axis, not the language or reading direction.
+// A 180-degree ambiguity is intentionally not resolved from this heuristic.
+TextAxisEstimate estimateTextAxis(Uint8List bytes){
+  final raw=decode(bytes),small=im.copyResize(raw,width:raw.width>=raw.height?360:null,height:raw.height>raw.width?360:null);
+  final w=small.width,h=small.height;if(w<20||h<20)return const TextAxisEstimate(null,0);
+  final l=w~/12,r=w-l,t=h~/12,b=h-t;
+  final rows=List<double>.filled(b-t,0),cols=List<double>.filled(r-l,0);
+  var count=0;
+  for(var y=t;y<b;y++){for(var x=l;x<r;x++){
+    final p=small.getPixel(x,y).luminance;
+    // Strong local contrast suppresses smooth illumination and broad photo backgrounds.
+    final neighbours=(small.getPixel(math.max(0,x-5),y).luminance+small.getPixel(math.min(w-1,x+5),y).luminance+small.getPixel(x,math.max(0,y-5)).luminance+small.getPixel(x,math.min(h-1,y+5)).luminance)/4;
+    if(p<155&&neighbours-p>17){rows[y-t]++;cols[x-l]++;count++;}
+  }}
+  if(count<(r-l)*(b-t)*.006)return const TextAxisEstimate(null,0);
+  double variation(List<double> values){
+    final mean=values.reduce((a,b)=>a+b)/values.length;
+    if(mean<.01)return 0;
+    return math.sqrt(values.fold(0.0,(sum,x)=>sum+(x-mean)*(x-mean))/values.length)/mean;
+  }
+  final horizontal=variation(rows),vertical=variation(cols);
+  final confidence=(horizontal-vertical).abs()/(horizontal+vertical+.001);
+  return confidence<.20?TextAxisEstimate(null,confidence):TextAxisEstimate(vertical>horizontal,confidence);
+}
+'''
+write('lib/scan_quality.dart',s)
+
+s=(root/'lib/scanner.dart').read_text()
+s=replace(s,'final quality=assessLuma(bytes,w,h),diff=previous==null?255.0:frameDifference(previous!,bytes);','''final skin=Uint8List(w*h);
+    if(frame.planes.length>=3){
+      final u=frame.planes[1],v=frame.planes[2];
+      for(var y=0;y<h;y++){for(var x=0;x<w;x++){
+        final sy=(y*(frame.height-1)~/(h-1))~/2,sx=(x*(frame.width-1)~/(w-1))~/2;
+        final ui=sy*u.bytesPerRow+sx*(u.bytesPerPixel??1),vi=sy*v.bytesPerRow+sx*(v.bytesPerPixel??1);
+        if(ui<u.bytes.length&&vi<v.bytes.length){
+          final cb=u.bytes[ui],cr=v.bytes[vi];
+          skin[y*w+x]=(cb>=75&&cb<=130&&cr>=142&&cr<=180&&bytes[y*w+x]>45)?1:0;
+        }
+      }}
+    }
+    final quality=assessLuma(bytes,w,h,skinMask:skin),diff=previous==null?255.0:frameDifference(previous!,bytes);''')
+s=replace(s,'final ready=quality.document&&!quality.blurred&&!awaitNewPage;','final ready=quality.document&&!quality.blurred&&!quality.possibleObstruction&&!awaitNewPage;')
+s=replace(s,"!widget.document?'اضغط زر الالتقاط':!quality.document?","!widget.document?'اضغط زر الالتقاط':quality.possibleObstruction?'أبعد الإصبع أو العائق المحتمل':quality.blurred?'الصورة غير واضحة، ثبّت الهاتف':!quality.document?")
+s=replace(s,"final warning=quality.blank&&!widget.document?'':quality.warning;","final warning=!widget.document&&quality.possibleObstruction&&!quality.blurred&&!quality.dark?'':quality.blank&&!widget.document?'':quality.warning;")
+# Batch dismissal must not silently discard captured pages.
+s=replace(s,"return Scaffold(appBar:AppBar(title:Text(widget.title),","return PopScope(canPop:captures.isEmpty||capturing,onPopInvokedWithResult:(didPop,result)async{if(didPop||capturing||captures.isEmpty)return;final discard=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('إلغاء الدفعة؟'),content:Text('ستفقد '+captures.length.toString()+' صور غير محفوظة.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('متابعة التصوير')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('إلغاء الدفعة'))]));if(discard==true&&mounted){setState(()=>captures.clear());Navigator.pop(context);}} ,child:Scaffold(appBar:AppBar(title:Text(widget.title),")
+s=replace(s,"    ])));\n  }\n}\nclass _ScanGuide","    ]))));\n  }\n}\nclass _ScanGuide")
+write('lib/scanner.dart',s)
+
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,"import 'engine.dart';","import 'engine.dart';\nimport 'scan_quality.dart';")
+s=replace(s,'List<double>? dragBase;Offset? dragOrigin;','''List<double>? dragBase;Offset? dragOrigin;
+  double cropZoom=1,zoomStart=1,scaleBaseline=1;
+  Offset cropOffset=Offset.zero,zoomAnchor=Offset.zero;
+  bool pinchActive=false;
+  Offset imagePoint(Offset p)=>(p-cropOffset)/cropZoom;
+  void resetCropZoom(){setState((){cropZoom=1;cropOffset=Offset.zero;});}
+  void scaleStart(ScaleStartDetails d,Size s){
+    pinchActive=false;
+    if(d.pointerCount<=1)start(DragStartDetails(localPosition:imagePoint(d.localFocalPoint)),s);
+  }
+  void scaleUpdate(ScaleUpdateDetails d,Size s){
+    if(d.pointerCount>=2){
+      if(!pinchActive){
+        final original=dragBase;
+        if(original!=null&&!listEquals(original,spec.quad)){spec=spec.copy(quad:original);if(thumb!=null)live.submit(spec);}
+        dragBase=null;dragOrigin=null;cursor=null;handle=-2;
+        pinchActive=true;zoomStart=cropZoom;scaleBaseline=d.scale;zoomAnchor=imagePoint(d.localFocalPoint);
+      }
+      final next=(zoomStart*d.scale/math.max(.01,scaleBaseline)).clamp(1.0,5.0).toDouble();
+      final viewport=Size(s.width+44,s.height+44);
+      final requested=d.localFocalPoint-zoomAnchor*next;
+      setState((){
+        cropZoom=next;
+        cropOffset=Offset(requested.dx.clamp(viewport.width*(1-next),0.0).toDouble(),requested.dy.clamp(viewport.height*(1-next),0.0).toDouble());
+      });
+      return;
+    }
+    if(!pinchActive)update(DragUpdateDetails(localPosition:imagePoint(d.localFocalPoint),globalPosition:d.focalPoint),s);
+  }
+  void scaleEnd(ScaleEndDetails d){endDrag();pinchActive=false;}
+  Future<void> detectTextDirection()async{
+    if(busy||thumb==null)return;
+    setState(()=>busy=true);
+    try{
+      final cropped=await compute(processImage,ProcessRequest(thumb!,EditSpec(quad:spec.quad,angle:spec.angle)));
+      final axis=await compute(estimateTextAxis,cropped);
+      if(!mounted)return;
+      setState(()=>busy=false);
+      if(axis.sideways==null){setState(()=>previewError='لم يظهر اتجاه موثوق للنص؛ اضبط الدوران يدوياً.');return;}
+      if(axis.sideways==false){setState(()=>previewError='سطور النص أفقية. راجع اتجاه أعلى الصفحة؛ لا يمكن تأكيد ١٨٠ درجة آلياً.');return;}
+      final choice=await showDialog<int>(context:context,builder:(ctx)=>AlertDialog(title:const Text('النص جانبي'),content:const Text('تم تقدير محور السطور محلياً. اختر اتجاه التدوير بعد مراجعة الصفحة؛ لا يمكن تمييز اليمين واليسار بثقة من توزيع السطور وحده.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),TextButton(onPressed:()=>Navigator.pop(ctx,-90),child:const Text('يسار ٩٠°')),FilledButton(onPressed:()=>Navigator.pop(ctx,90),child:const Text('يمين ٩٠°'))]));
+      if(mounted&&choice!=null)changeSpec(()=>spec=spec.copy(angle:(spec.angle+choice)%360));
+    }catch(e){if(mounted)setState(()=>previewError='تعذر تقدير اتجاه النص: $e');}
+    finally{if(mounted)setState(()=>busy=false);}
+  }''')
+s=replace(s,'setState(()=>viewTurns=0);\n    if(!widget.adjustOnly)manual();','setState((){viewTurns=0;cropZoom=1;cropOffset=Offset.zero;});\n    if(!widget.adjustOnly)manual();')
+s=replace(s,'preview=null;showPreview=false;viewTurns=0;','preview=null;showPreview=false;viewTurns=0;cropZoom=1;cropOffset=Offset.zero;')
+s=replace(s,'onPanStart:busy||widget.adjustOnly?null:(d)=>start(d,s),onPanUpdate:busy||widget.adjustOnly?null:(d)=>update(d,s),onPanEnd:(_)=>endDrag(),onPanCancel:endDrag,onDoubleTap:busy||widget.adjustOnly?null:()=>render(finish:true),child:Padding(padding:const EdgeInsets.all(22),child:CustomPaint(painter:CropPainter(img,spec.quad,widget.previous,lensEnabled?cursor:null)))','onScaleStart:busy||widget.adjustOnly?null:(d)=>scaleStart(d,s),onScaleUpdate:busy||widget.adjustOnly?null:(d)=>scaleUpdate(d,s),onScaleEnd:busy||widget.adjustOnly?null:scaleEnd,onDoubleTap:busy||widget.adjustOnly?null:resetCropZoom,child:ClipRect(child:Transform(transform:Matrix4.identity()..translateByDouble(cropOffset.dx,cropOffset.dy,0,1)..scaleByDouble(cropZoom,cropZoom,1,1),alignment:Alignment.topLeft,transformHitTests:false,child:Padding(padding:const EdgeInsets.all(22),child:CustomPaint(painter:CropPainter(img,spec.quad,widget.previous,lensEnabled?cursor:null)))))')
+s=replace(s,"'اسحب الزوايا أو منتصف الحواف لضبط حدود المستند'","'اسحب الحدود بإصبع واحد · قرّب بإصبعين · نقرتان لإعادة الحجم'")
+s=replace(s,"List<Widget> advancedTools(BuildContext context)=>[if(!widget.adjustOnly)ratioTools(),profileTools(),","List<Widget> advancedTools(BuildContext context)=>[if(!widget.adjustOnly)ratioTools(),profileTools(),OutlinedButton.icon(onPressed:busy||thumb==null?null:detectTextDirection,icon:const Icon(Icons.screen_rotation_outlined),label:const Text('اكتشاف اتجاه سطور النص')),")
+write('lib/editor.dart',s)
+
+# Reproduce the original navigation and add tests for the new path without removing assertions.
+s=(root/'test/studio_flow_test.dart').read_text()
+s=replace(s,"await tester.scrollUntilVisible(find.text('القوالب'),200);await tester.tap(find.text('القوالب'));","await tester.scrollUntilVisible(find.text('القوالب'),200);await tester.ensureVisible(find.text('القوالب'));await tester.pumpAndSettle();await tester.tap(find.text('القوالب'));")
+s=replace(s,"  testWidgets('Template grid has full page and actual dimensions'","""  testWidgets('Identity studio opens its actual configuration dialog',(tester)async{
+    await tester.binding.setSurfaceSize(const Size(390,844));addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(app(MemoryVault(),Brightness.dark));await tester.pumpAndSettle();
+    final entry=find.text('استوديو المستمسكات');await tester.scrollUntilVisible(entry,180);await tester.ensureVisible(entry);await tester.pumpAndSettle();
+    await tester.tap(entry);await tester.pumpAndSettle();
+    expect(find.text('نوع المستمسك'),findsOneWidget);expect(find.text('تصوير الوجهين'),findsOneWidget);expect(find.text('بدء المشروع'),findsOneWidget);
+    await tester.tap(find.text('إلغاء'));await tester.pumpAndSettle();expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Template grid has full page and actual dimensions'""")
+write('test/studio_flow_test.dart',s)
+
+write('test/studio_completion_test.dart','''import 'dart:typed_data';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as im;
+import 'package:taba/scan_quality.dart';
+void main(){
+  test('page edge obstruction warns but ordinary text rows do not',(){
+    const w=60,h=60;final p=Uint8List(w*h)..fillRange(0,w*h,35);
+    for(var y=5;y<55;y++){for(var x=5;x<55;x++){p[y*w+x]=240;}}
+    for(var y=15;y<48;y+=8){for(var x=13;x<46;x++){p[y*w+x]=45;}}
+    expect(possiblePageObstruction(p,w,h),isFalse);
+    final skin=Uint8List(w*h);
+    for(var y=22;y<38;y++){for(var x=5;x<17;x++){p[y*w+x]=125;skin[y*w+x]=1;}}
+    expect(possiblePageObstruction(p,w,h,skinMask:skin),isTrue);
+    expect(assessLuma(p,w,h,skinMask:skin).possibleObstruction,isTrue);
+  });
+  test('axis estimation separates rows and rotated columns and rejects blank pages',(){
+    final paper=im.Image(width:240,height:300,numChannels:3);
+    im.fill(paper,color:im.ColorRgb8(245,245,245));
+    expect(estimateTextAxis(im.encodeJpg(paper)).sideways,isNull);
+    for(var y=35;y<260;y+=18){for(var x=25;x<215;x+=8){for(var dy=0;dy<3;dy++){for(var dx=0;dx<5;dx++){paper.setPixelRgb(x+dx,y+dy,20,20,20);}}}}
+    expect(estimateTextAxis(im.encodeJpg(paper)).sideways,isFalse);
+    expect(estimateTextAxis(im.encodeJpg(im.copyRotate(paper,angle:90))).sideways,isTrue);
+  });
+}
+''')
+s=(root/'pubspec.yaml').read_text()
+s=replace(s,'version: 2.1.0-dev.2+13','version: 2.1.0-dev.3+14')
+write('pubspec.yaml',s)
