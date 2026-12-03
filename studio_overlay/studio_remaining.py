@@ -3148,7 +3148,7 @@ class _CustomControlEditorState extends State<CustomControlEditor>{
     if(widget.routes.isEmpty)return;
     final c=original==null?<String,dynamic>{'id':nextId(),'label':'','color':'#176B59','icon':'star','visible':true,'actions':[{'type':'route','target':widget.routes.keys.first}]}:Map<String,dynamic>.from(jsonDecode(jsonEncode(original)) as Map);
     final result=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh){
-      final actions=NativeActionSequence.read(c['actions'],NativeActions.targets);
+      final actions=(jsonDecode(jsonEncode(c['actions'])) as List).cast<Map<String,dynamic>>();
       final route=actions.last['target'] as String;
       final options={...widget.routes,if(!widget.routes.containsKey(route))route:'غير متاح حالياً: '+(NativeActions.targets[route]??route)};
       return AlertDialog(title:const Text('خصائص الزر المخصص'),content:SizedBox(width:440,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
@@ -3252,3 +3252,162 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: actual locally added custom native-route buttons, clone with style/action sequence, ordering and validation integrated.')
+
+
+# Individual record recovery from existing verified encrypted backup files.
+# No new plaintext journal, no publication of records, no silent replacement.
+canvas_patch('lib/local_backup_history.dart',"import 'manager_backup.dart';","import 'manager_backup.dart';\nimport 'advanced_forms_model.dart';")
+canvas_patch('lib/local_backup_history.dart',"  static Future<void> stage(SharedPreferencesAsync prefs,String name)","""  static Future<Map<String,dynamic>> formsSnapshot(String name) => _serial(()async{
+    final file=await _file(name);
+    final raw=utf8.decode(await BackupCipher.decrypt(await file.readAsBytes(),await _password(create:false)));
+    final values=ManagerBackup.decode(raw);
+    final forms=values[AdvancedForms.key];
+    return forms is String?AdvancedForms.decode(forms):AdvancedForms.empty();
+  });
+
+  static Future<void> stage(SharedPreferencesAsync prefs,String name)""")
+(root/'lib/form_record_recovery.dart').write_text("""import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'advanced_forms_model.dart';
+import 'local_backup_history.dart';
+
+class FormRecordRecovery{
+  static List<Map<String,dynamic>> compare(Map current,Map historical){
+    final old=AdvancedForms.maps(historical['rows']),live=AdvancedForms.maps(current['rows']);
+    final byId={for(final r in live)r['id']:r};
+    return [for(final row in old)if(jsonEncode(byId[row['id']]?['values'])!=jsonEncode(row['values']))
+      {'id':row['id'],'kind':byId.containsKey(row['id'])?'changed':'deleted','old':row,'current':byId[row['id']]}];
+  }
+  static Map<String,dynamic> restore(Map input,Map historical,String pageId,String rowId){
+    final next=AdvancedForms.copy(input);
+    final pages=AdvancedForms.maps(next['pages']),oldPages=AdvancedForms.maps(historical['pages']);
+    final p=pages.firstWhere((p)=>p['id']==pageId,orElse:()=>throw const FormatException('الشاشة الحالية غير موجودة'));
+    final old=oldPages.firstWhere((p)=>p['id']==pageId,orElse:()=>throw const FormatException('الشاشة غير موجودة في النسخة'));
+    final before=AdvancedForms.maps(old['rows']).firstWhere((r)=>r['id']==rowId,orElse:()=>throw const FormatException('السجل غير موجود في النسخة'));
+    final rows=AdvancedForms.maps(p['rows']),i=rows.indexWhere((r)=>r['id']==rowId);
+    final previous=before['values'] as Map;
+    final values=<String,dynamic>{if(i>=0)...Map<String,dynamic>.from(rows[i]['values'] as Map),...Map<String,dynamic>.from(previous)};
+    // Fields created after this backup remain intact. Fields whose values
+    // were absent at the saved point are restored to absent, not guessed.
+    for(final f in AdvancedForms.maps(old['fields'])){
+      final id=f['id'] as String;if(!previous.containsKey(id))values.remove(id);
+    }
+    // Validate the current schema, never replace the schema from the past.
+    AdvancedForms.validateRow(p,values);
+    final row=<String,dynamic>{'id':rowId,'values':values};
+    if(i<0){if(rows.length>=AdvancedForms.maxRows)throw const FormatException('بلغ الجدول الحد الأقصى للسجلات');rows.add(row);}else{rows[i]=row;}
+    AdvancedForms.encode(next);
+    return AdvancedForms.hasAutomaticRelations(next)?AdvancedForms.recalculateRelations(next):next;
+  }
+}
+
+class FormRecoveryPage extends StatefulWidget{
+  const FormRecoveryPage({super.key,required this.document,required this.pageId});
+  final Map<String,dynamic> document;
+  final String pageId;
+  @override State<FormRecoveryPage> createState()=>_FormRecoveryPageState();
+}
+class _FormRecoveryPageState extends State<FormRecoveryPage>{
+  late final Future<List<String>> backups=LocalBackupHistory.list();
+  Map<String,dynamic>? old;
+  String? selected;
+  String error='';
+  bool busy=false;
+  Map<String,dynamic> get current=>AdvancedForms.maps(widget.document['pages']).firstWhere((p)=>p['id']==widget.pageId);
+  Map<String,dynamic>? get past=>old==null?null:AdvancedForms.maps(old!['pages']).where((p)=>p['id']==widget.pageId).firstOrNull;
+  Future<void> open(String name)async{
+    if(busy)return;
+    setState((){busy=true;selected=name;old=null;error='';});
+    try{
+      final data=await LocalBackupHistory.formsSnapshot(name);
+      if(mounted)setState(()=>old=data);
+    }catch(e){if(mounted)setState(()=>error=e.toString());}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  String label(String name){
+    final match=RegExp(r'^manager-([0-9]{13})-').firstMatch(name);
+    if(match==null)return name;
+    return DateTime.fromMillisecondsSinceEpoch(int.parse(match.group(1)!)).toLocal().toString().substring(0,16);
+  }
+  Future<void> restore(String row)async{
+    if(old==null||busy)return;
+    try{
+      final next=FormRecordRecovery.restore(widget.document,old!,widget.pageId,row);
+      final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('استعادة هذا السجل؟'),content:const Text('تُستعاد قيم السجل وفق المخطط الحالي، وتبقى بقية السجلات كما هي. ستنشأ نسخة مشفرة قبل اعتماد الاستعادة. قد تعاد حسابات الحقول المرتبطة.'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('استعادة'))]));
+      if(ok==true&&mounted)Navigator.pop(context,next);
+    }catch(e){if(mounted)setState(()=>error=e.toString());}
+  }
+  @override Widget build(BuildContext context){
+    final before=past;
+    final changes=before==null?<Map<String,dynamic>>[]:FormRecordRecovery.compare(current,before);
+    return Scaffold(appBar:AppBar(title:const Text('سجل النسخ واستعادة السجل')),body:ListView(padding:const EdgeInsets.all(12),children:[
+      const Text('استرجاع انتقائي من النسخ المحلية المشفرة، دون حذف البيانات الحالية أو إرسالها إلى الإنترنت. تعرض المقارنة حالة السجل وعدد الحقول المتغيرة دون كشف القيم المخفية.'),
+      FutureBuilder<List<String>>(future:backups,builder:(c,s){
+        if(s.hasError)return Text(s.error.toString());
+        if(!s.hasData)return const LinearProgressIndicator();
+        if(s.data!.isEmpty)return const Text('لا توجد نسخ محلية بعد.');
+        return DropdownButtonFormField<String>(initialValue:selected,isExpanded:true,decoration:const InputDecoration(labelText:'تاريخ النسخة المشفرة'),items:[for(final n in s.data!)DropdownMenuItem(value:n,child:Text(label(n)))],onChanged:busy?null:(v){if(v!=null)open(v);});
+      }),
+      if(busy)const LinearProgressIndicator(),
+      if(error.isNotEmpty)Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+      if(old!=null&&before==null)const Text('هذه الشاشة غير موجودة في النسخة المختارة.'),
+      if(before!=null)...[
+        Text('${changes.length} سجل محذوف أو تغير مقارنةً بالنسخة'),
+        for(final change in changes.take(100))Card(child:ListTile(
+          leading:Icon(change['kind']=='deleted'?Icons.restore_from_trash:Icons.history),
+          title:Text('سجل '+change['id'].toString()),
+          subtitle:Text(change['kind']=='deleted'?'غير موجود في البيانات الحالية':'تغيرت القيم'),
+          trailing:TextButton(onPressed:()=>restore(change['id'] as String),child:const Text('استعادة')))),
+        if(changes.length>100)const Text('يعرض أول ١٠٠ سجل متغير فقط؛ استخدم نسخة أحدث أو استعد السجلات على دفعات.'),
+      ],
+    ]));
+  }
+}
+""",encoding='utf-8')
+canvas_patch('lib/advanced_forms_page.dart',"import 'local_backup_history.dart';","import 'local_backup_history.dart';\nimport 'form_record_recovery.dart';")
+canvas_patch('lib/advanced_forms_page.dart',"if(backup||automatic)await LocalBackupHistory.create(prefs);","if(backup||automatic||jsonEncode(doc)!=jsonEncode(next))await LocalBackupHistory.create(prefs);")
+canvas_patch('lib/advanced_forms_page.dart',"  Future<void> attachment(Map value)async{","""  Future<void> recoverRecord()async{
+    final p=page;if(p==null||busy||failed)return;
+    final baseline=jsonEncode(doc);
+    final next=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>FormRecoveryPage(document:AdvancedForms.copy(doc),pageId:p['id'] as String)));
+    if(next==null||!mounted)return;
+    if(jsonEncode(doc)!=baseline){notice('تغيرت مساحة العمل؛ أعد فتح الاستعادة');return;}
+    await save(next,backup:true);
+  }
+  Future<void> attachment(Map value)async{""")
+canvas_patch('lib/advanced_forms_page.dart',"label:const Text('استعلام وتعديل جماعي'))]),","label:const Text('استعلام وتعديل جماعي')),OutlinedButton.icon(onPressed:busy?null:recoverRecord,icon:const Icon(Icons.history),label:const Text('سجل النسخ واستعادة سجل'))]),")
+(root/'test/form_record_recovery_test.dart').write_text("""import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/advanced_forms_model.dart';
+import '../lib/form_record_recovery.dart';
+
+Map<String,dynamic> page()=>{...AdvancedForms.page('جدول'),'id':'page_one',
+ 'fields':[{'id':'student_key','label':'معرف','type':'text','required':true,'hidden':false},{'id':'raw_grade','label':'درجة','type':'number','required':true,'hidden':false}],
+ 'rows':[{'id':'row_one','values':{'student_key':'أ','raw_grade':80}},{'id':'row_two','values':{'student_key':'ب','raw_grade':90}}]};
+void main(){
+ test('recover one changed or deleted record without replacing other rows or newer fields',(){
+   final p=page(),old={'schema':1,'pages':[p]},current=AdvancedForms.copy(old);
+   final c=current['pages'][0] as Map;
+   c['fields'].add({'id':'new_note','label':'ملاحظة','type':'text','required':false,'hidden':false});
+   c['rows'][0]['values'].addAll({'raw_grade':60,'new_note':'حديث'});
+   c['rows'][1]['values']['raw_grade']=95;
+   expect(FormRecordRecovery.compare(c,p).length,2);
+   final result=FormRecordRecovery.restore(current,old,'page_one','row_one');
+   expect(result['pages'][0]['rows'][0]['values']['raw_grade'],80);
+   expect(result['pages'][0]['rows'][0]['values']['new_note'],'حديث');
+   expect(result['pages'][0]['rows'][1]['values']['raw_grade'],95);
+   expect(c['rows'][0]['values']['raw_grade'],60);
+   c['rows'].removeAt(0);
+   final added=FormRecordRecovery.restore(current,old,'page_one','row_one');
+   expect(added['pages'][0]['rows'].length,2);
+ });
+ test('incompatible current validation rejects restoration without changing current data',(){
+   final p=page(),old={'schema':1,'pages':[p]},current=AdvancedForms.copy(old);
+   current['pages'][0]['fields'][1]['min']=85;
+   final before=jsonEncode(current);
+   expect(()=>FormRecordRecovery.restore(current,old,'page_one','row_one'),throwsFormatException);
+   expect(jsonEncode(current),before);
+ });
+}
+""",encoding='utf-8')
+print('Studio: encrypted pre-change history and individual row restoration with current-schema and dependency validation integrated.')
