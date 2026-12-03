@@ -1658,3 +1658,55 @@ def _record_delete_events():
     for path,src in pending.items():path.write_text(src,encoding='utf-8')
     print('Studio: real individual and atomic bulk deletion events with workflow rules, explicit confirmation and encrypted pre-change backups.')
 _record_delete_events()
+
+def _conditional_batch_fields():
+    workflow = project / 'lib/row_workflow.dart'
+    batch = project / 'lib/batch_records.dart'
+
+    def replace(source, old, new):
+        if source.count(old) != 1:
+            raise SystemExit(f'Unexpected conditional batch field anchor: {old}')
+        return source.replace(old, new)
+
+    workflow_source = replace(
+        workflow.read_text(encoding='utf-8'),
+        'fields(Map page) => {',
+        'fields(Map page, {bool includeConditional = false}) => {',
+    )
+    workflow_source = replace(
+        workflow_source,
+        "f['hidden'] != true && f['condition'] == null",
+        "f['hidden'] != true && (includeConditional || f['condition'] == null)",
+    )
+    batch_source = batch.read_text(encoding='utf-8')
+    batch_source = replace(
+        batch_source,
+        'fields(Map page) => RowWorkflow.fields(page);',
+        '''fields(Map page, {bool includeConditional = false}) =>
+      RowWorkflow.fields(page, includeConditional: includeConditional);''',
+    )
+    batch_source = replace(
+        batch_source,
+        'final fs = fields(page);',
+        '''final fs = fields(page, includeConditional: true);
+    final allFields = AdvancedForms.maps(page['fields']);''',
+    )
+    batch_source = replace(
+        batch_source,
+        "AdvancedForms.visible(f,r['values'] as Map,AdvancedForms.maps(page['fields']))",
+        "AdvancedForms.visible(f,r['values'] as Map,allFields)",
+    )
+    batch_source = replace(
+        batch_source,
+        'final fs=fields(page);',
+        'final fs=fields(page, includeConditional: true);',
+    )
+    batch_source = replace(
+        batch_source,
+        'late final fields = BatchRecords.fields(widget.page);',
+        'late final fields = BatchRecords.fields(widget.page, includeConditional: true);',
+    )
+    workflow.write_text(workflow_source, encoding='utf-8')
+    batch.write_text(batch_source, encoding='utf-8')
+
+_conditional_batch_fields()

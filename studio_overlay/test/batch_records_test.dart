@@ -71,4 +71,32 @@ void main() {
         target:action=='divide'?'grade':'secret',action:action,value:'0'),throwsFormatException);
     }
   });
+  test('conditional batch fields use visibility per row and per edit', () {
+    final p = sample();
+    final grade = AdvancedForms.maps(p['fields']).first;
+    grade['condition'] = {
+      'field': 'group', 'op': 'equals', 'value': 'أ', 'action': 'show',
+    };
+    final original = AdvancedForms.copy(p);
+    AdvancedForms.validatePage(p);
+    expect(BatchRecords.fields(p, includeConditional: true).keys,
+        contains('grade'));
+    expect(BatchRecords.matching(p, 'grade', 'present', '').map((r) => r['id']),
+        ['row_one', 'row_two']);
+    expect(BatchRecords.matching(p, 'grade', 'eq', '70'), isEmpty);
+    final updated = BatchRecords.prepare(p,
+      filter: 'grade', comparison: 'lt', matchValue: '50',
+      target: 'grade', action: 'add', value: '5');
+    expect(AdvancedForms.maps(updated['rows']).map((r) => r['values']['grade']),
+        [50, 98, 70]);
+    expect(() => BatchRecords.prepare(p,
+      filter: 'group', comparison: 'present', matchValue: '',
+      target: 'grade', action: 'set', value: '10'), throwsFormatException);
+    expect(() => BatchRecords.prepare(p,
+      filter: 'grade', comparison: 'lt', matchValue: '50',
+      target: 'group', action: 'set', value: 'ب',
+      additionalEdits: const [BatchEdit('grade', 'add', '5')]),
+      throwsFormatException);
+    expect(p, original);
+  });
 }
