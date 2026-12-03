@@ -2533,3 +2533,154 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
  });
  test('old profiles do not embed images silently'""")
 print('Studio: free tables and structured fractions integrated with native PDF, Word and Excel exporters.')
+
+
+# Native, bounded action sequences. Dialog steps can precede exactly one
+# terminal action. No arbitrary code, multiple route pushes, or disabled
+# control bypass. The same validator is used for the stored draft and editor.
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"class NativeElementController extends ChangeNotifier {","""class NativeActionSequence{
+  static List<Map<String,dynamic>> read(Object? raw,Map<String,String> routes){
+    if(raw is! List||raw.isEmpty||raw.length>6)throw const FormatException('تسلسل الإجراءات غير صالح');
+    final result=<Map<String,dynamic>>[];
+    for(var i=0;i<raw.length;i++){
+      final step=raw[i];
+      if(step is! Map)throw const FormatException('إجراء غير صالح');
+      final type=step['type'],last=i==raw.length-1;
+      if(type=='confirm'||type=='message'){
+        if(last||step.length!=2||step['text'] is! String||(step['text'] as String).trim().isEmpty||(step['text'] as String).length>240)throw const FormatException('رسالة أو تأكيد غير صالح');
+      }else if(type=='original'){
+        if(!last||step.length!=1)throw const FormatException('يجب أن تكون الوظيفة الأصلية آخر إجراء');
+      }else if(type=='route'){
+        if(!last||step.length!=2||step['target'] is! String||!routes.containsKey(step['target']))throw const FormatException('وجهة غير متاحة أو إجراء بعد الانتقال');
+      }else{throw const FormatException('إجراء غير مدعوم');}
+      result.add(Map<String,dynamic>.from(step));
+    }
+    return result;
+  }
+  static Future<bool> run(List<Map<String,dynamic>> steps,{required Future<bool> Function(String) confirm,required Future<void> Function(String) message,required VoidCallback? original,required ValueChanged<String>? navigate,required bool Function() active})async{
+    for(final step in steps){
+      if(!active())return false;
+      switch(step['type']){
+        case 'confirm':if(!await confirm(step['text'] as String))return false;break;
+        case 'message':await message(step['text'] as String);break;
+        case 'original':if(original==null)return false;original();return true;
+        case 'route':if(navigate==null)return false;navigate(step['target'] as String);return true;
+        default:return false;
+      }
+    }
+    return false;
+  }
+}
+
+class NativeElementController extends ChangeNotifier {""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"void copyVisual(Map<String,dynamic> style){_clipboard=_copy(style)..remove('destination');}","void copyVisual(Map<String,dynamic> style){_clipboard=_copy(style)..remove('destination')..remove('actions');}")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"if(existing.containsKey('destination'))'destination':existing['destination']};","if(existing.containsKey('destination'))'destination':existing['destination'],if(existing.containsKey('actions'))'actions':existing['actions']};")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      }else if(entry.key=='destination'){","""      }else if(entry.key=='actions'){
+        if(style.containsKey('destination'))throw const FormatException('اختر تسلسلاً أو وجهة مباشرة، وليس الاثنين');
+        NativeActionSequence.read(value,routes);
+      }else if(entry.key=='destination'){""")
+canvas_patch('lib/appearance_design.dart',"import 'native_actions.dart';","import 'native_actions.dart';\nimport 'package:madrasati_cards/native_element.dart';")
+canvas_patch('lib/appearance_design.dart',"if(e.key.toString().startsWith('native/')&&value is Map&&value.containsKey('destination')){if(!NativeActions.targets.containsKey(value['destination']))throw const FormatException('وجهة عنصر غير مسجلة');final visual=clone(value)..remove('destination');read({'home':{'card':visual}});}","""if(e.key.toString().startsWith('native/')&&value is Map&&(value.containsKey('destination')||value.containsKey('actions'))){
+      if(value.containsKey('destination')&&(!NativeActions.targets.containsKey(value['destination'])||value.containsKey('actions')))throw const FormatException('وجهة عنصر غير مسجلة أو متعارضة');
+      if(value.containsKey('actions'))NativeActionSequence.read(value['actions'],NativeActions.targets);
+      final visual=clone(value)..remove('destination')..remove('actions');read({'home':{'card':visual}});
+    }""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"  bool get actionEnabled=>","""  VoidCallback? get originalAction{
+    final w=child;
+    if(w is ButtonStyleButton)return w.onPressed;
+    if(w is IconButton)return w.onPressed;
+    if(w is ListTile)return w.enabled?w.onTap:null;
+    if(w is FloatingActionButton)return w.onPressed;
+    return null;
+  }
+  Future<void> executeSequence(BuildContext context,NativeElementController c,List<Map<String,dynamic>> steps)async{
+    if(!actionEnabled||c.editing)return;
+    bool active()=>context.mounted&&!c.editing&&actionEnabled;
+    try{
+      await NativeActionSequence.run(steps,
+        active:active,original:originalAction,navigate:c.onNavigate,
+        confirm:(text)async=>(await showDialog<bool>(context:context,builder:(d)=>AlertDialog(title:const Text('تأكيد الإجراء'),content:Text(text),actions:[TextButton(onPressed:()=>Navigator.pop(d,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(d,true),child:const Text('متابعة'))])))==true,
+        message:(text)async{await showDialog<void>(context:context,builder:(d)=>AlertDialog(title:const Text('رسالة الإجراء'),content:Text(text),actions:[FilledButton(onPressed:()=>Navigator.pop(d),child:const Text('متابعة'))]));});
+    }catch(e){if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}
+  }
+  bool get actionEnabled=>""")
+# Editor supports the original control when its callback is directly
+# accessible. Catalog-only entries may create route-ending sequences.
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"  Future<void> edit(BuildContext context,NativeElementController c)async{","""  Future<List<Map<String,dynamic>>?> editSequence(BuildContext context,NativeElementController c,Map draft)async{
+    final steps=draft['actions'] is List?NativeActionSequence.read(draft['actions'],c.routes):<Map<String,dynamic>>[
+      if(draft['destination'] is String&&c.routes.containsKey(draft['destination'])){'type':'route','target':draft['destination']}
+      else if(originalAction!=null){'type':'original'}
+      else if(c.routes.isNotEmpty){'type':'route','target':c.routes.keys.first}
+    ];
+    if(steps.isEmpty)return null;
+    return showDialog<List<Map<String,dynamic>>>(context:context,builder:(d)=>StatefulBuilder(builder:(d,refresh){
+      final terminal=steps.last;
+      final options=<String,String>{if(originalAction!=null||terminal['type']=='original')'original':'تنفيذ الوظيفة الأصلية',for(final r in c.routes.entries)r.key:r.value};
+      final selected=terminal['type']=='original'?'original':terminal['target'] as String;
+      return AlertDialog(title:const Text('تسلسل إجراءات العنصر'),content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('الخطوات بالترتيب، ثم وظيفة نهائية واحدة. إلغاء التأكيد يوقف التنفيذ. لا يعمل التسلسل إذا كان العنصر معطلاً.'),
+        for(var i=0;i<steps.length-1;i++)Card(child:Padding(padding:const EdgeInsets.all(8),child:Column(children:[
+          Row(children:[Expanded(child:Text((i+1).toString()+' • '+(steps[i]['type']=='confirm'?'تأكيد':'رسالة'))),IconButton(onPressed:i==0?null:()=>refresh((){final step=steps.removeAt(i);steps.insert(i-1,step);}),icon:const Icon(Icons.arrow_upward)),IconButton(onPressed:()=>refresh(()=>steps.removeAt(i)),icon:const Icon(Icons.delete_outline))]),
+          TextFormField(key:ObjectKey(steps[i]),initialValue:steps[i]['text'] as String,maxLength:240,decoration:const InputDecoration(labelText:'النص'),onChanged:(v)=>refresh(()=>steps[i]['text']=v)),
+        ]))),
+        Wrap(spacing:6,children:[
+          OutlinedButton.icon(onPressed:steps.length>=6?null:()=>refresh(()=>steps.insert(steps.length-1,{'type':'confirm','text':'هل تريد المتابعة؟'})),icon:const Icon(Icons.verified_outlined),label:const Text('إضافة تأكيد')),
+          OutlinedButton.icon(onPressed:steps.length>=6?null:()=>refresh(()=>steps.insert(steps.length-1,{'type':'message','text':'رسالة توضيحية'})),icon:const Icon(Icons.message_outlined),label:const Text('إضافة رسالة')),
+        ]),
+        DropdownButtonFormField<String>(initialValue:options.containsKey(selected)?selected:options.keys.first,isExpanded:true,decoration:const InputDecoration(labelText:'الإجراء النهائي'),items:[for(final e in options.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v){if(v!=null)refresh(()=>steps[steps.length-1]=v=='original'?{'type':'original'}:{'type':'route','target':v});}),
+      ]))),actions:[TextButton(onPressed:()=>Navigator.pop(d),child:const Text('إلغاء')),TextButton(onPressed:()=>Navigator.pop(d,<Map<String,dynamic>>[]),child:const Text('إزالة التسلسل')),FilledButton(onPressed:steps.take(steps.length-1).every((s)=>(s['text'] as String).trim().isNotEmpty)?()=>Navigator.pop(d,NativeActionSequence.read(steps,c.routes)):null,child:const Text('اعتماد التسلسل'))]);
+    }));
+  }
+  Future<void> edit(BuildContext context,NativeElementController c)async{""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"if(canRedirect&&c.routes.isNotEmpty)DropdownButtonFormField<String>","if(canRedirect&&c.routes.isNotEmpty&&!draft.containsKey('actions'))DropdownButtonFormField<String>")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"        const SizedBox(height:10),\n        Wrap(spacing:6,runSpacing:6,children:[","""        if(canRedirect&&(originalAction!=null||c.routes.isNotEmpty))OutlinedButton.icon(onPressed:()async{
+          final next=await editSequence(context,c,draft);
+          if(next!=null&&context.mounted)update((){if(next.isEmpty){draft.remove('actions');}else{draft.remove('destination');draft['actions']=next;}});
+        },icon:const Icon(Icons.account_tree_outlined),label:Text(draft.containsKey('actions')?'تحرير تسلسل الإجراءات':'إنشاء تسلسل إجراءات')),
+        const SizedBox(height:10),
+        Wrap(spacing:6,runSpacing:6,children:[""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"    final redirect=canRedirect&&actionEnabled&&destination is String&&c.routes.containsKey(destination)&&c.onNavigate!=null;","""    List<Map<String,dynamic>>? steps;
+    if(canRedirect&&actionEnabled&&style['actions']!=null){
+      try{
+        final candidate=NativeActionSequence.read(style['actions'],c.routes);
+        if(candidate.last['type']=='original'?originalAction!=null:c.onNavigate!=null)steps=candidate;
+      }on FormatException{/* A previously disabled destination falls back to original. */}
+    }
+    final redirect=canRedirect&&actionEnabled&&destination is String&&c.routes.containsKey(destination)&&c.onNavigate!=null;
+    final intercept=redirect||steps!=null;""")
+# The original expression occurs three times on one line, use exact count
+# replacement for the other two occurrences.
+p=root/'preview_modules/card_settings/lib/native_element.dart'
+s=p.read_text(encoding='utf-8')
+s=s.replace('c.editing||redirect','c.editing||intercept')
+p.write_text(s,encoding='utf-8')
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      else if(redirect)Positioned.fill","      else if(steps!=null)Positioned.fill(child:Semantics(button:true,label:title,child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:()=>executeSequence(context,c,steps!),onLongPress:c.editable?()=>edit(context,c):null)))\n      else if(redirect)Positioned.fill")
+(root/'test/native_action_sequence_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_cards/native_element.dart';
+import '../lib/appearance_design.dart';
+
+void main(){
+  test('ordered action sequence stops on rejected confirmation and calls original once',()async{
+    final actions=NativeActionSequence.read([{'type':'message','text':'أولاً'},{'type':'confirm','text':'متابعة؟'},{'type':'original'}],{});
+    final observed=<String>[];
+    expect(await NativeActionSequence.run(actions,active:()=>true,message:(v)async{observed.add(v);},confirm:(v)async{observed.add(v);return false;},original:()=>observed.add('original'),navigate:null),false);
+    expect(observed,['أولاً','متابعة؟']);
+    observed.clear();
+    expect(await NativeActionSequence.run(actions,active:()=>true,message:(v)async{observed.add(v);},confirm:(v)async{observed.add(v);return true;},original:()=>observed.add('original'),navigate:null),true);
+    expect(observed,['أولاً','متابعة؟','original']);
+  });
+  test('unregistered routes, intermediate execution and invalid messages fail validation',(){
+    expect(()=>NativeActionSequence.read([{'type':'route','target':'unknown'}],{}),throwsFormatException);
+    expect(()=>NativeActionSequence.read([{'type':'original'},{'type':'original'}],{}),throwsFormatException);
+    expect(()=>NativeActionSequence.read([{'type':'message','text':''},{'type':'original'}],{}),throwsFormatException);
+    final style={'actions':[{'type':'confirm','text':'متابعة؟'},{'type':'original'}],'background':'#356BD3'};
+    expect(AppearanceDesign.readElements({'native/records/button':style})['native/records/button'],style);
+    final c=NativeElementController({},onChanged:(_){});
+    c.setStyle('native/records/button',style);
+    c.copyVisual(style);
+    expect(c.pasteVisual({}).containsKey('actions'),false);
+    c.dispose();
+  });
+}
+""",encoding='utf-8')
+print('Studio: ordered confirm/message/native-action sequences connected to original controls and local draft validation.')
