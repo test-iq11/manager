@@ -2862,3 +2862,152 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: configurable native Asilati question types, branch marks and original editor insertion integrated.')
+
+
+# Khattati: local scheduling rules, exact daily capacities, protected
+# dates and per-kind/per-plan durations. No incompatible public fields.
+(root/'lib/plan_capacity_policy.dart').write_text("""import 'dart:convert';
+class PlanCapacityPolicy {
+  static const kinds=['درس','تمهيد','مراجعة الفصل','اختبار الفصل','إثراء'];
+  static Map<String,dynamic> read(Object? raw){
+    if(raw==null)return {};
+    if(raw is! Map||raw.keys.any((k)=>!['dailyCap','compensate','kindPeriods','planPeriods'].contains(k)))throw const FormatException('سياسة جدولة غير صالحة');
+    final m=Map<String,dynamic>.from(jsonDecode(jsonEncode(raw)) as Map);
+    final cap=m['dailyCap'];if(cap!=null&&(cap is! int||cap<1||cap>6))throw const FormatException('السعة اليومية غير صالحة');
+    if(m['compensate']!=null&&m['compensate'] is! bool)throw const FormatException('خيار التعويض غير صالح');
+    for(final k in ['kindPeriods','planPeriods']){
+      final v=m[k];if(v==null)continue;
+      if(v is! Map||v.length>(k=='kindPeriods'?kinds.length:1500))throw const FormatException('أعداد الحصص غير صالحة');
+      for(final e in v.entries){
+        if(e.key is! String||(k=='kindPeriods'?!kinds.contains(e.key):!RegExp(r'^[a-z0-9_.-]{1,80}$').hasMatch(e.key as String))||e.value is! int||!([1,2].contains(e.value)))throw const FormatException('حصص خطة غير صالحة');
+      }
+    }
+    return m;
+  }
+  static int periods(Map p,Map policy,int fallback)=>(policy['planPeriods'] as Map?)?[p['id']] as int? ?? (policy['kindPeriods'] as Map?)?[p['kind']] as int? ?? fallback;
+}
+""",encoding='utf-8')
+(root/'lib/plan_capacity_editor.dart').write_text("""import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'plan_capacity_policy.dart';
+
+class PlanCapacityEditor extends StatefulWidget{
+  const PlanCapacityEditor({super.key,required this.initial});
+  final Object? initial;
+  @override State<PlanCapacityEditor> createState()=>_PlanCapacityEditorState();
+}
+class _PlanCapacityEditorState extends State<PlanCapacityEditor>{
+  late final draft=PlanCapacityPolicy.read(widget.initial);
+  late final kind=Map<String,int>.from(draft['kindPeriods'] as Map? ?? {});
+  late final individual=Map<String,int>.from(draft['planPeriods'] as Map? ?? {});
+  late final Future<List<Map<String,dynamic>>> source=load();
+  Future<List<Map<String,dynamic>>> load()async=>(jsonDecode(await rootBundle.loadString('assets/khattati/catalog.json')) as List).cast<Map<String,dynamic>>();
+  int grade=1;String query='';String error='';
+  Widget choice(String label,int? value,ValueChanged<int?> set)=>ListTile(title:Text(label),trailing:DropdownButton<int>(value:value??0,items:const [DropdownMenuItem(value:0,child:Text('الأصل')),DropdownMenuItem(value:1,child:Text('١')),DropdownMenuItem(value:2,child:Text('٢'))],onChanged:(v)=>set(v==0?null:v)));
+  void put(Map<String,int> map,String key,int? value)=>setState((){if(value==null){map.remove(key);}else{map[key]=value;}});
+  void save(){try{Navigator.pop(context,PlanCapacityPolicy.read({...draft,'kindPeriods':kind,'planPeriods':individual}));}catch(e){setState(()=>error=e.toString());}}
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('سعة الجدولة وحصص الخطط')),body:ListView(padding:const EdgeInsets.all(12),children:[
+    Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(children:[
+      const Text('هذه القيود محلية وتطبق على الجدولة الفعلية في معاينة خطتي، دون تعديل إنجاز المعلم أو مواعيده السابقة تلقائياً.'),
+      ListTile(title:const Text('أقصى حصص المادة في اليوم'),trailing:DropdownButton<int>(value:draft['dailyCap'] as int? ?? 0,items:[const DropdownMenuItem(value:0,child:Text('حسب الأصل')),for(var i=1;i<=6;i++)DropdownMenuItem(value:i,child:Text('$i'))],onChanged:(v)=>setState((){if(v==0){draft.remove('dailyCap');}else{draft['dailyCap']=v;}}))),
+      SwitchListTile(title:const Text('تعويض الحصص الواقعة في العطلات ضمن الأسبوع إن أمكن'),value:draft['compensate']==true,onChanged:(v)=>setState(()=>draft['compensate']=v)),
+      const Text('المواعيد المثبتة محمية عند إعادة التوزيع.'),
+    ]))),
+    Card(child:Column(children:[const ListTile(leading:Icon(Icons.category_outlined),title:Text('حصص كل نوع من الخطط')),for(final k in PlanCapacityPolicy.kinds)choice(k,kind[k],(v)=>put(kind,k,v))])),
+    Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(children:[
+      const ListTile(leading:Icon(Icons.edit_calendar_outlined),title:Text('استثناء حصص خطة محددة')),
+      DropdownButtonFormField<int>(initialValue:grade,decoration:const InputDecoration(labelText:'الصف'),items:[for(var i=1;i<=6;i++)DropdownMenuItem(value:i,child:Text('الصف $i'))],onChanged:(v){if(v!=null)setState(()=>grade=v);}),
+      TextField(decoration:const InputDecoration(labelText:'ابحث في الخطط الأصلية'),onChanged:(v)=>setState(()=>query=v.trim())),
+      FutureBuilder<List<Map<String,dynamic>>>(future:source,builder:(c,s){
+        if(s.hasError)return Text(s.error.toString());
+        if(!s.hasData)return const CircularProgressIndicator();
+        final matches=s.data!.where((p)=>p['grade']==grade&&p['title'].toString().contains(query)).toList();
+        return Column(children:[Text('${matches.length} خطة • ${individual.length} استثناء محفوظ'),for(final p in matches.take(40))choice(p['title'].toString(),individual[p['id']],(v)=>put(individual,p['id'] as String,v)),if(matches.length>40)const Text('اعرض بقية الخطط بتضييق البحث.')]);
+      }),
+    ]))),
+    if(error.isNotEmpty)Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+  ]),bottomNavigationBar:SafeArea(child:Padding(padding:const EdgeInsets.all(12),child:FilledButton.icon(onPressed:save,icon:const Icon(Icons.save),label:const Text('اعتماد قواعد السعة')))));
+}
+""",encoding='utf-8')
+canvas_patch('lib/local_functional.dart',"import 'native_preview/bell/domain.dart' as bell;","import 'native_preview/bell/domain.dart' as bell;\nimport 'plan_capacity_policy.dart';")
+canvas_patch('lib/local_functional.dart',"keys(searchDefaults.keys);choice('searchMode'","keys([...searchDefaults.keys,'capacityPolicy']);if(map.containsKey('capacityPolicy'))map['capacityPolicy']=PlanCapacityPolicy.read(map['capacityPolicy']);choice('searchMode'")
+canvas_patch('lib/functional_workbench.dart',"import 'local_functional.dart';","import 'local_functional.dart';\nimport 'plan_capacity_editor.dart';")
+canvas_patch('lib/functional_workbench.dart',"  Future<void> parameters()async{","""  Future<void> capacity()async{
+    final local=LocalFunctional.read('khattati',draft[LocalFunctional.key]);
+    final result=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>PlanCapacityEditor(initial:local['capacityPolicy'])));
+    if(result!=null&&mounted)setLocal({...local,'capacityPolicy':result});
+  }
+  Future<void> parameters()async{""")
+canvas_patch('lib/functional_workbench.dart',"      if(scope=='khattati')entry(Icons.menu_book,'تحرير محتوى الخطط'","      if(scope=='khattati')entry(Icons.edit_calendar_outlined,'سعة الجدولة وحصص الخطط','حصص النوع والخطة اليومية والتعويض',capacity),\n      if(scope=='khattati')entry(Icons.menu_book,'تحرير محتوى الخطط'")
+canvas_patch('lib/native_preview/khattati/model.dart',"DateTime? end,Map<String,int> reserved=const {}","DateTime? end,Map<String,int> reserved=const {},int? dailyCap,bool compensate=false")
+canvas_patch('lib/native_preview/khattati/model.dart',"      weekly > 20)","      weekly > 20||dailyCap!=null&&(dailyCap<1||dailyCap>6))")
+canvas_patch('lib/native_preview/khattati/model.dart',"    var used=0;\n    for(var offset=0;offset<7;offset++)","    var used=0;\n    final perDay=<String,int>{};\n    for(var offset=0;offset<7;offset++)")
+canvas_patch('lib/native_preview/khattati/model.dart',"if (!day.isBefore(DateTime(start.year, start.month, start.day)) && (end==null||!day.isAfter(end)) && !holidays.contains(dayKey(day))) {result.add(day);used++;}","""final key=dayKey(day);
+      if (!day.isBefore(DateTime(start.year, start.month, start.day)) && (end==null||!day.isAfter(end)) && !holidays.contains(key)&&(dailyCap==null||(reserved[key]??0)+(perDay[key]??0)<dailyCap)) {result.add(day);used++;perDay[key]=(perDay[key]??0)+1;}""")
+canvas_patch('lib/native_preview/khattati/model.dart',"  }\n  return result;\n}\n\nbool validState","""    if(compensate){
+      for(final offset in offsets){
+        final day=DateTime(weekStart.year,weekStart.month,weekStart.day+offset),key=dayKey(day);
+        if(day.isBefore(DateTime(start.year,start.month,start.day))||end!=null&&day.isAfter(end)||holidays.contains(key))continue;
+        while(result.length<count&&used<weekly&&(reserved[key]??0)+(perDay[key]??0)<(dailyCap??weekly)){
+          result.add(day);used++;perDay[key]=(perDay[key]??0)+1;
+        }
+      }
+    }
+  }
+  result.sort();
+  return result;
+}
+
+bool validState""")
+canvas_patch('lib/native_preview/khattati/model.dart',"['done', 'favorite']","['done', 'favorite','pinned']")
+canvas_patch('lib/native_preview/khattati/planner.dart',"import '../../plan_rules.dart';","import '../../plan_rules.dart';\nimport '../../plan_capacity_policy.dart';")
+canvas_patch('lib/native_preview/khattati/planner.dart',"  String get paper=>rules.paper","""  Map<String,dynamic> get capacityPolicy=>PlanCapacityPolicy.read(LocalFunctional.read('khattati',widget.design[LocalFunctional.key])['capacityPolicy']);
+  int planPeriods(Obj p)=>PlanCapacityPolicy.periods(p,capacityPolicy,rules.periodsFor(p));
+  bool protectedPlan(Obj p)=>entry(p)['pinned']==true||(rules.preserveDone&&entry(p)['done']==true);
+  String get paper=>rules.paper""")
+p=root/'lib/native_preview/khattati/planner.dart'
+s=p.read_text(encoding='utf-8')
+# Keep fallback in planPeriods itself.
+s=s.replace('rules.periodsFor(p)','planPeriods(p)').replace('capacityPolicy,planPeriods(p)','capacityPolicy,rules.periodsFor(p)')
+p.write_text(s,encoding='utf-8')
+canvas_patch('lib/native_preview/khattati/planner.dart',"    final ds = dates(p);\n    final slots = planPeriods(p);","    final ds = dates(p);\n    final slots = planPeriods(p);\n    var pinned=entry(p)['pinned']==true;\n    if(ds.length>slots)ds.removeRange(slots,ds.length);")
+canvas_patch('lib/native_preview/khattati/planner.dart',"              for (var i = 0; i < slots; i++)","              SwitchListTile(title:const Text('تثبيت الموعد عند إعادة التوزيع'),value:pinned,onChanged:(v)=>refresh(()=>pinned=v)),\n              for (var i = 0; i < slots; i++)")
+canvas_patch('lib/native_preview/khattati/planner.dart',"                update(p, 'dates', []);","                final e=state['entries'][entryKey(state,p,sec)]??=<String,dynamic>{};e['dates']=<String>[];e['pinned']=false;persist();")
+canvas_patch('lib/native_preview/khattati/planner.dart',"                update(p, 'dates', ds);","""                final cap=capacityPolicy['dailyCap'] as int?;
+                if(cap!=null){
+                  final counts=<String,int>{};
+                  for(final d in [...ds,for(final other in list)if(other['id']!=p['id'])...dates(other)]){counts[d]=(counts[d]??0)+1;}
+                  if(ds.any((d)=>(counts[d]??0)>cap)){notice('تجاوز السعة اليومية');return;}
+                }
+                if(pinned&&ds.length!=slots){notice('حدد جميع حصص الخطة قبل تثبيت الموعد');return;}
+                final e=state['entries'][entryKey(state,p,sec)]??=<String,dynamic>{};e['dates']=ds;e['pinned']=pinned;persist();""")
+canvas_patch('lib/native_preview/khattati/planner.dart',"final pending=list.where((p)=>!rules.preserveDone||entry(p)['done']!=true).toList();","final pending=list.where((p)=>!protectedPlan(p)).toList();")
+canvas_patch('lib/native_preview/khattati/planner.dart',"final reserved=<String,int>{};if(rules.preserveDone){for(final p in list.where((p)=>entry(p)['done']==true)){for(final d in dates(p)){reserved[d]=(reserved[d]??0)+1;}}}","final reserved=<String,int>{};for(final p in list.where(protectedPlan)){for(final d in dates(p)){reserved[d]=(reserved[d]??0)+1;}}")
+canvas_patch('lib/native_preview/khattati/planner.dart',"end:rules.end,reserved:reserved);","end:rules.end,reserved:reserved,dailyCap:capacityPolicy['dailyCap'] as int?,compensate:capacityPolicy['compensate']==true);")
+canvas_patch('lib/native_preview/khattati/planner.dart',"'يحل التوزيع محل مواعيد هذه الشعبة للعام النشط.'","'يعيد توزيع المواعيد غير المثبتة لهذه الشعبة في العام النشط.'")
+(root/'test/plan_capacity_policy_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import '../lib/plan_capacity_policy.dart';
+import '../lib/local_functional.dart';
+import '../lib/native_preview/khattati/model.dart';
+
+void main(){
+ test('specific plan duration overrides kind defaults without modifying catalog',(){
+   final policy=PlanCapacityPolicy.read({'dailyCap':2,'compensate':true,'kindPeriods':{'إثراء':2},'planPeriods':{'g1_special':1}});
+   expect(PlanCapacityPolicy.periods({'id':'g1_special','kind':'إثراء'},policy,2),1);
+   expect(PlanCapacityPolicy.periods({'id':'other','kind':'إثراء'},policy,1),2);
+   expect(LocalFunctional.read('khattati',{'capacityPolicy':policy})['capacityPolicy'],policy);
+   expect(()=>PlanCapacityPolicy.read({'dailyCap':0}),throwsFormatException);
+ });
+ test('capacity, pinned reservations and holiday compensation respect weekly and daily limits',(){
+   final start=DateTime(2026,12,6),end=DateTime(2026,12,10);
+   final result=weeklySchedule(start,4,{7,1,2,3,4},5,holidays:{'2026-12-07'},end:end,reserved:{'2026-12-06':1},dailyCap:2,compensate:true);
+   final counts=<String,int>{'2026-12-06':1};
+   for(final d in result){final key=dayKey(d);counts[key]=(counts[key]??0)+1;}
+   expect(result.length,4);expect(counts.values.every((v)=>v<=2),true);
+   expect(counts.containsKey('2026-12-07'),false);
+   expect(result,orderedEquals(result.toList()..sort()));
+ });
+}
+""",encoding='utf-8')
+print('Studio: Khattati per-kind/per-plan duration, pinned schedules and compensated daily capacity integrated.')
