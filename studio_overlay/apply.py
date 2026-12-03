@@ -2081,3 +2081,49 @@ def _native_card_geometry():
 _native_card_geometry()
 
 shutil.copyfile(overlay / "test/card_geometry_test.dart", project / "test/card_geometry_test.dart")
+
+
+def _section_screen_profiles():
+    path = project / 'lib/native_preview/native_section.dart'
+    source = path.read_text(encoding='utf-8')
+    replacements = {
+        'child:tool==null?child:NativeScreenSurface(': 'child:NativeScreenSurface(',
+        "id:'native/${widget.scope}/screen/route_$tool',":
+            "id:'native/${widget.scope}/screen/${tool == null ? 'overview' : 'route_$tool'}',",
+        "title:NativeActions.targets['${widget.scope}/$tool']??tool,":
+            "title:NativeActions.targets['${widget.scope}/$tool']??targetLabels[widget.scope]??widget.scope,",
+        'onCurriculum:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const CurriculumProgressPage()))':
+            "onCurriculum:()=>go('schoolTools','curriculum')",
+    }
+    for before, after in replacements.items():
+        if source.count(before) != 1:
+            raise SystemExit(f'Unexpected original screen route: {before}')
+        source = source.replace(before, after)
+    path.write_text(source, encoding='utf-8')
+
+    path = project / 'preview_modules/card_settings/lib/native_element.dart'
+    source = path.read_text(encoding='utf-8')
+    anchor = 'final defaultRadius=screen?const [16.0,22.0,12.0][family]:18.0;'
+    profile = """final section = screen ? id.split('/')[1] : null;
+    final profile = switch (section) {
+      'schedule' => (16.0, 12.0, Icons.calendar_month_outlined),
+      'records' => (12.0, 16.0, Icons.assignment_outlined),
+      'library' => (20.0, 14.0, Icons.menu_book_outlined),
+      'schoolTools' => (18.0, 16.0, Icons.school_outlined),
+      'lists' => (12.0, 12.0, Icons.checklist_outlined),
+      'khattati' => (20.0, 16.0, Icons.edit_calendar_outlined),
+      'notifications' => (22.0, 14.0, Icons.notifications_outlined),
+      _ => null,
+    };
+    final defaultRadius=screen?(profile?.$1 ?? const [16.0,22.0,12.0][family]):18.0;"""
+    if source.count(anchor) != 1:
+        raise SystemExit('Unexpected native screen theme')
+    source = source.replace(anchor, profile)
+    source = source.replace("horizontal:const [12.0,16.0,10.0][family]",
+                            "horizontal:profile?.$2 ?? const [12.0,16.0,10.0][family]")
+    source = source.replace("screen?Icons.dashboard_customize_outlined:Icons.style_outlined",
+                            "screen?(profile?.$3 ?? Icons.dashboard_customize_outlined):Icons.style_outlined")
+    path.write_text(source, encoding='utf-8')
+
+
+_section_screen_profiles()
