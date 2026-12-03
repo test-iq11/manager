@@ -1322,3 +1322,220 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: bounded editable multi-grade scheduling scenario, explicit qualifications, restrictions, teacher tables and strategy comparisons integrated.')
+
+
+# Bell policy editor is backed by the original PlannerState/Seasonal/DayOverride
+# models. No Android notification scheduling or access to school records.
+(root/'lib/native_preview/bell_policy.dart').write_text("""import 'package:flutter/material.dart';
+import 'bell/domain.dart' as bell;
+
+class BellLocalPolicy {
+  static Never bad(String reason)=>throw FormatException(reason);
+  static int integer(Object? v,int min,int max){if(v is! int||v<min||v>max)bad('قيمة تنبيه غير صالحة');return v;}
+  static String string(Object? v,int max){if(v is! String||v.length>max)bad('نص غير صالح');return v;}
+  static bool boolean(Object? v){if(v is! bool)bad('خيار تنبيه غير صالح');return v;}
+  static String date(Object? v,{bool allowEmpty=false}){
+    if(v==''&&allowEmpty)return '';
+    final s=string(v,10);
+    if(!RegExp(r'^\\d{4}-\\d{2}-\\d{2}$').hasMatch(s)||DateTime.tryParse(s)==null||bell.dateKey(DateTime.parse(s))!=s)bad('تاريخ غير صالح');
+    return s;
+  }
+  static Map<String,dynamic> lessonJson(bell.Lesson l)=>{'subject':l.subject,'grade':l.grade,'start':l.start,'end':l.end,'enabled':l.enabled,'mode':l.mode,
+    'section':l.section,'place':l.place,'vibrationCount':l.vibrationCount,'allowSpeech':l.allowSpeech};
+  static bell.Lesson lesson(Object? raw,String id){
+    if(raw is! Map)bad('حصة غير صالحة');
+    const requiredKeys={'subject','grade','start','end','enabled','mode'};
+    if(!raw.keys.toSet().containsAll(requiredKeys)||raw.keys.any((k)=>!{...requiredKeys,'section','place','vibrationCount','allowSpeech'}.contains(k)))bad('حقول حصة غير صالحة');
+    if(!['',...bell.subjects].contains(raw['subject'])||!['',...bell.grades].contains(raw['grade'])||!bell.alertNames.containsKey(raw['mode']))bad('المادة أو الصف أو التنبيه غير صالح');
+    final start=integer(raw['start'],0,1438),end=integer(raw['end'],1,1439);
+    if(start>=end)bad('نهاية الحصة يجب أن تتبع بدايتها');
+    return bell.Lesson(id:id,subject:raw['subject'] as String,grade:raw['grade'] as String,start:start,end:end,enabled:boolean(raw['enabled']),mode:raw['mode'] as String,
+      section:string(raw['section']??'',40),place:string(raw['place']??'',80),vibrationCount:integer(raw['vibrationCount']??0,0,12),allowSpeech:boolean(raw['allowSpeech']??true));
+  }
+  static void apply(bell.PlannerState s,Map m){
+    final raw=m['seasonal'];
+    if(raw!=null){
+      if(raw is! Map||raw.length!=6||!const {'type','from','until','start','duration','rest'}.containsAll(raw.keys)||!['normal','custom'].contains(raw['type']))bad('نمط الدوام الموسمي غير صالح');
+      final active=raw['type']!='normal',from=date(raw['from'],allowEmpty:!active),until=date(raw['until'],allowEmpty:!active);
+      final start=integer(raw['start'],0,1438),duration=integer(raw['duration'],10,120),rest=integer(raw['rest'],0,60);
+      if(active&&(from.compareTo(until)>0||start+6*duration+5*rest>=1440))bad('راجع تاريخ الدوام ونهاية الحصة السادسة');
+      s.seasonal=bell.Seasonal(type:raw['type'] as String,from:from,until:until,start:start,duration:duration,rest:rest);
+    }
+    final exceptions=m['exceptions'];
+    if(exceptions!=null){
+      if(exceptions is! Map||exceptions.length>60)bad('تجاوز حد الاستثناءات المحلية');
+      for(final e in exceptions.entries){
+        final key=date(e.key),v=e.value;
+        if(v is! Map||v.length!=2||!v.containsKey('closed')||!v.containsKey('lessons')||v['lessons'] is! List||(v['lessons'] as List).length>6)bad('استثناء يوم غير صالح');
+        final closed=boolean(v['closed']);
+        if(closed&&(v['lessons'] as List).isNotEmpty)bad('اليوم المغلق لا يحتوي حصصاً');
+        final rows=<bell.Lesson>[for(var i=0;i<(v['lessons'] as List).length;i++)lesson(v['lessons'][i],'exception_${key}_$i')];
+        final effective=rows.where((l)=>l.enabled).toList()..sort((a,b)=>a.start.compareTo(b.start));
+        for(var i=0;i<effective.length;i++){
+          if(!effective[i].configured)bad('استثناء ناقص المادة أو الصف');
+          if(i>0&&effective[i].start<effective[i-1].end)bad('تداخل في حصص الاستثناء');
+        }
+        s.exceptions[key]=bell.DayOverride(closed:closed,lessons:rows);
+      }
+    }
+    if(m.containsKey('vacationUntil'))s.vacationUntil=date(m['vacationUntil'],allowEmpty:true);
+    final alerts=m['alerts'];
+    if(alerts!=null){
+      if(alerts is! Map||alerts.keys.any((k)=>!const {'enabled','speech','endAlert','reminder','vibration','speechText'}.contains(k))||alerts.length!=6)bad('خيارات التنبيه غير صالحة');
+      s.enabled=boolean(alerts['enabled']);s.speech=boolean(alerts['speech']);s.endAlert=boolean(alerts['endAlert']);
+      s.reminder=integer(alerts['reminder'],0,60);s.speechText=string(alerts['speechText'],240);
+      final v=alerts['vibration'];
+      if(v is! Map||v.length!=3||!const {'count','pulse','gap'}.containsAll(v.keys))bad('نمط الاهتزاز غير صالح');
+      s.vibration=bell.VibrationProfile(count:integer(v['count'],1,12),pulse:integer(v['pulse'],80,700),gap:integer(v['gap'],70,650));
+    }
+  }
+  static Map<String,dynamic> extras(bell.PlannerState s)=>{'seasonal':s.seasonal.toJson(),
+    'exceptions':{for(final e in s.exceptions.entries)e.key:{'closed':e.value.closed,'lessons':[for(final l in e.value.lessons)lessonJson(l)]}},
+    'vacationUntil':s.vacationUntil,
+    'alerts':{'enabled':s.enabled,'speech':s.speech,'endAlert':s.endAlert,'reminder':s.reminder,'speechText':s.speechText,'vibration':s.vibration.toJson()}};
+}
+
+class BellRulesEditor extends StatefulWidget{
+  const BellRulesEditor({super.key,required this.initial});
+  final bell.PlannerState initial;
+  @override State<BellRulesEditor> createState()=>_BellRulesEditorState();
+}
+class _BellRulesEditorState extends State<BellRulesEditor>{
+  late bell.PlannerState draft=widget.initial.clone();
+  DateTime selected=bell.dayDate(DateTime.now());
+  int delay=15;
+  String? error;
+  void apply(VoidCallback f)=>setState((){try{f();error=null;}catch(e){error=e.toString();}});
+  Future<DateTime?> pickDate(String current)async{
+    final now=DateTime.now(),initial=DateTime.tryParse(current)??now;
+    final first=DateTime(2000),last=DateTime(2100,12,31);
+    return showDatePicker(context:context,firstDate:first,lastDate:last,initialDate:initial.isBefore(first)||initial.isAfter(last)?now:initial);
+  }
+  void season({String? type,String? from,String? until,int? start,int? duration,int? rest}){
+    final s=draft.seasonal;
+    draft.seasonal=bell.Seasonal(type:type??s.type,from:from??s.from,until:until??s.until,start:start??s.start,duration:duration??s.duration,rest:rest??s.rest);
+  }
+  Future<void> seasonDate(bool first)async{
+    final chosen=await pickDate(first?draft.seasonal.from:draft.seasonal.until);
+    if(chosen!=null&&mounted)apply(()=>season(from:first?bell.dateKey(chosen):null,until:first?null:bell.dateKey(chosen)));
+  }
+  void save(){
+    try{
+      final checked=draft.clone();
+      checked.exceptions.clear();
+      BellLocalPolicy.apply(checked,BellLocalPolicy.extras(draft));
+      if(bell.audit(checked).isNotEmpty)throw const FormatException('راجع أوقات الحصص الأسبوعية أولاً');
+      Navigator.pop(context,checked);
+    }catch(e){setState(()=>error=e.toString());}
+  }
+  Widget slider(String label,int value,int min,int max,ValueChanged<int> f)=>ListTile(title:Text(label),subtitle:Slider(value:value.toDouble(),min:min.toDouble(),max:max.toDouble(),divisions:max-min,onChanged:(v)=>apply(()=>f(v.round()))),trailing:Text('$value'));
+  Widget block(String title,IconData icon,List<Widget> items)=>Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[ListTile(leading:Icon(icon),title:Text(title,style:Theme.of(context).textTheme.titleMedium)),...items])));
+  @override Widget build(BuildContext context){
+    final s=draft.seasonal,key=bell.dateKey(selected);
+    final effective=draft.vacation(selected)?<bell.Lesson>[]:draft.effective(selected);
+    final next=draft.next(selected);
+    return Scaffold(appBar:AppBar(title:const Text('قواعد الجرس المتقدمة')),body:ListView(padding:const EdgeInsets.all(12),children:[
+      const Text('المحرر يغيّر محرك المعاينة المحلي الحقيقي. لا يشغّل صوتاً أو يهتز أو يرسل إشعار Android من تطبيق الإدارة.'),
+      block('١. الدوام الموسمي',Icons.calendar_month,[
+        SwitchListTile(title:const Text('دوام خاص خلال فترة محددة'),value:s.type!='normal',onChanged:(v)=>apply(()=>season(type:v?'custom':'normal',from:v&&s.from.isEmpty?key:null,until:v&&s.until.isEmpty?key:null))),
+        if(s.type!='normal')...[
+          ListTile(title:const Text('من تاريخ'),subtitle:Text(s.from),onTap:()=>seasonDate(true)),
+          ListTile(title:const Text('إلى تاريخ'),subtitle:Text(s.until),onTap:()=>seasonDate(false)),
+          ListTile(title:const Text('بداية الحصة الأولى'),subtitle:Text(bell.clock(s.start)),onTap:()async{final t=await showTimePicker(context:context,initialTime:TimeOfDay(hour:s.start~/60,minute:s.start%60));if(t!=null&&mounted)apply(()=>season(start:t.hour*60+t.minute));}),
+          slider('مدة الحصة بالدقائق',s.duration,10,120,(v)=>season(duration:v)),
+          slider('مدة الاستراحة بالدقائق',s.rest,0,60,(v)=>season(rest:v)),
+        ],
+      ]),
+      block('٢. العطلات والاستثناءات',Icons.event_busy,[
+        ListTile(title:const Text('تاريخ الاختبار أو الاستثناء'),subtitle:Text(key),onTap:()async{final d=await pickDate(key);if(d!=null&&mounted)apply(()=>selected=d);}),
+        ListTile(title:const Text('عطلة ممتدة حتى'),subtitle:Text(draft.vacationUntil.isEmpty?'غير مفعلة':draft.vacationUntil),onTap:()async{final d=await pickDate(draft.vacationUntil);if(d!=null&&mounted)apply(()=>draft.vacationUntil=bell.dateKey(d));}),
+        if(draft.vacationUntil.isNotEmpty)TextButton(onPressed:()=>apply(()=>draft.vacationUntil=''),child:const Text('إلغاء العطلة الممتدة')),
+        Wrap(spacing:8,children:[
+          OutlinedButton.icon(onPressed:()=>apply(()=>draft.exceptions[key]=bell.DayOverride(closed:true)),icon:const Icon(Icons.event_busy),label:const Text('تعطيل هذا اليوم')),
+          OutlinedButton.icon(onPressed:()=>apply(()=>draft.exceptions.remove(key)),icon:const Icon(Icons.restore),label:const Text('استعادة الدوام العادي')),
+        ]),
+        slider('تأخير الحصص بالدقائق',delay,1,180,(v)=>delay=v),
+        FilledButton.tonalIcon(onPressed:effective.isEmpty?null:()=>apply(()=>draft=bell.delayDay(draft,selected,0,delay)),icon:const Icon(Icons.update),label:const Text('تأخير دوام هذا التاريخ')),
+        for(final e in draft.exceptions.entries)ListTile(title:Text(e.key),subtitle:Text(e.value.closed?'تعطيل اليوم':'جدول استثنائي • ${e.value.lessons.length} حصص'),onTap:()=>apply(()=>selected=DateTime.parse(e.key)),trailing:IconButton(onPressed:()=>apply(()=>draft.exceptions.remove(e.key)),icon:const Icon(Icons.delete_outline))),
+      ]),
+      block('٣. سياسة التنبيه',Icons.notifications_active_outlined,[
+        SwitchListTile(title:const Text('تفعيل التنبيه في السياسة التجريبية'),value:draft.enabled,onChanged:(v)=>apply(()=>draft.enabled=v)),
+        SwitchListTile(title:const Text('تنبيه انتهاء الحصة'),value:draft.endAlert,onChanged:(v)=>apply(()=>draft.endAlert=v)),
+        SwitchListTile(title:const Text('إعلان المادة والصف'),value:draft.speech,onChanged:(v)=>apply(()=>draft.speech=v)),
+        slider('التذكير قبل الحصة بالدقائق',draft.reminder,0,60,(v)=>draft.reminder=v),
+        slider('عدد الاهتزازات',draft.vibration.count,1,12,(v)=>draft.vibration=draft.vibration.copyWith(count:v)),
+        slider('طول الاهتزاز (مللي ثانية)',draft.vibration.pulse,80,700,(v)=>draft.vibration=draft.vibration.copyWith(pulse:v)),
+        slider('الفاصل بين الاهتزازات',draft.vibration.gap,70,650,(v)=>draft.vibration=draft.vibration.copyWith(gap:v)),
+        TextFormField(initialValue:draft.speechText,maxLength:240,decoration:const InputDecoration(labelText:'صيغة الإعلان',helperText:'المتغيرات: {lesson} {subject} {grade}'),onChanged:(v)=>apply(()=>draft.speechText=v)),
+      ]),
+      block('٤. اختبار أثر السياسة',Icons.fact_check_outlined,[
+        Text(key+' • ${effective.length} حصة فعالة'),
+        for(var i=0;i<effective.length;i++)ListTile(title:Text(effective[i].subject+' • '+effective[i].grade),subtitle:Text(bell.clock(effective[i].start)+' – '+bell.clock(effective[i].end)+' • '+(bell.alertNames[effective[i].mode]??'')+'\\n'+(draft.speech&&effective[i].allowSpeech?draft.announcement(effective[i],i):'')+'\\n'+(effective[i].vibrates?'اهتزاز ${draft.vibrationFor(effective[i]).count} مرات':'')+(draft.reminder>0?' • تذكير قبل ${draft.reminder} دقيقة':'')+(draft.endAlert?' • تنبيه نهاية الحصة':'')),trailing:IconButton(tooltip:'تعليق الحصة لهذا التاريخ',onPressed:()=>apply(()=>draft=bell.pauseLessonForDate(draft,selected,effective[i].id)),icon:const Icon(Icons.pause_circle_outline))),
+        Text(!draft.enabled?'التنبيه غير مفعّل في السياسة':next==null?'لا توجد حصة قادمة':'الحصة القادمة: '+bell.dateKey(next.at)+' '+bell.clock(next.lesson.start)),
+      ]),
+      if(error!=null)Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+      FilledButton.icon(onPressed:save,icon:const Icon(Icons.save),label:const Text('اعتماد سياسة الجرس')),
+    ]));
+  }
+}
+""",encoding='utf-8')
+canvas_patch('lib/local_functional.dart',"import 'native_preview/bell/domain.dart' as bell;","import 'native_preview/bell/domain.dart' as bell;\nimport 'native_preview/bell_policy.dart';")
+canvas_patch('lib/local_functional.dart',"keys(['week','work']);","keys(['week','work','seasonal','exceptions','vacationUntil','alerts']);")
+start_file=root/'lib/local_functional.dart'
+src=start_file.read_text(encoding='utf-8')
+start=src.index("          for(final row in day as List){")
+end=src.index("        final state=bellState(map);",start)
+src=src[:start]+"""          for(final row in day as List){BellLocalPolicy.lesson(row,'validation');}
+        }
+"""+src[end:]
+start_file.write_text(src,encoding='utf-8')
+canvas_patch('lib/local_functional.dart',"      final m=(week[d] as List)[i] as Map;\n      state.week[d][i]=state.week[d][i].copyWith(subject:m['subject'] as String,grade:m['grade'] as String,start:m['start'] as int,end:m['end'] as int,enabled:m['enabled'] as bool,mode:m['mode'] as String);\n    }}return state;","      final m=(week[d] as List)[i];\n      state.week[d][i]=BellLocalPolicy.lesson(m,'d${d}l${i+1}');\n    }}BellLocalPolicy.apply(state,map);return state;")
+canvas_patch('lib/local_functional.dart',"static Map<String,dynamic> bellSnapshot(bell.PlannerState state)=>{'work':List<bool>.of(state.work),'week':[for(final day in state.week)[for(final l in day){'subject':l.subject,'grade':l.grade,'start':l.start,'end':l.end,'enabled':l.enabled,'mode':l.mode}]]};","static Map<String,dynamic> bellSnapshot(bell.PlannerState state)=>{'work':List<bool>.of(state.work),'week':[for(final day in state.week)[for(final l in day)BellLocalPolicy.lessonJson(l)]],...BellLocalPolicy.extras(state)};")
+canvas_patch('lib/native_preview/bell_lab.dart',"import 'bell/domain.dart' as bell;","import 'bell/domain.dart' as bell;\nimport 'bell_policy.dart';")
+canvas_patch('lib/native_preview/bell_lab.dart',"  late final data=LocalFunctional.bellState","  late var data=LocalFunctional.bellState")
+canvas_patch('lib/native_preview/bell_lab.dart',"  int day=0;","""  int day=0;
+  Future<void> policy()async{
+    final next=await Navigator.of(context).push<bell.PlannerState>(MaterialPageRoute(builder:(_)=>BellRulesEditor(initial:data)));
+    if(next!=null&&mounted)setState(()=>data=next);
+  }
+""")
+canvas_patch('lib/native_preview/bell_lab.dart',"      SwitchListTile(title:const Text('تفعيل الحصة التجريبية')","      TextFormField(initialValue:lesson.section,maxLength:40,decoration:const InputDecoration(labelText:'الشعبة'),onChanged:(v)=>lesson=lesson.copyWith(section:v)),\n      TextFormField(initialValue:lesson.place,maxLength:80,decoration:const InputDecoration(labelText:'مكان الدرس'),onChanged:(v)=>lesson=lesson.copyWith(place:v)),\n      SwitchListTile(title:const Text('السماح بالإعلان الصوتي لهذه الحصة'),value:lesson.allowSpeech,onChanged:(v)=>refresh(()=>lesson=lesson.copyWith(allowSpeech:v))),\n      DropdownButtonFormField<int>(initialValue:lesson.vibrationCount,decoration:const InputDecoration(labelText:'اهتزاز مخصص للحصة'),items:[const DropdownMenuItem(value:0,child:Text('حسب الإعداد العام')),for(var i=1;i<=12;i++)DropdownMenuItem(value:i,child:Text('$i'))],onChanged:(v){if(v!=null)refresh(()=>lesson=lesson.copyWith(vibrationCount:v));}),\n      SwitchListTile(title:const Text('تفعيل الحصة التجريبية')")
+canvas_patch('lib/native_preview/bell_lab.dart',"    const Text('بطاقة الحصة ومحرك تدقيق الأوقات الأصليان • لا تُجدول تنبيهات حقيقية'),","    const Text('بطاقة الحصة ومحرك تدقيق الأوقات الأصليان • لا تُجدول تنبيهات حقيقية'),\n    if(widget.onSave!=null)FilledButton.tonalIcon(onPressed:policy,icon:const Icon(Icons.calendar_month),label:const Text('الدوام الموسمي والاستثناءات وسياسة التنبيه')),")
+(root/'test/bell_policy_test.dart').write_text("""import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/local_functional.dart';
+import '../lib/native_preview/bell/domain.dart' as bell;
+
+void main(){
+ test('seasonal schedule, day exceptions, per-lesson notification options survive local backup round trip',(){
+   final s=LocalFunctional.bellState({});
+   s.seasonal=const bell.Seasonal(type:'custom',from:'2026-12-06',until:'2026-12-10',start:510,duration:35,rest:5);
+   s.week[0][0]=s.week[0][0].copyWith(section:'أ',place:'قاعة ١',vibrationCount:5,allowSpeech:false);
+   s.exceptions['2026-12-07']=bell.DayOverride(closed:true);
+   s.reminder=10;s.enabled=true;s.endAlert=true;s.speech=true;
+   final restored=LocalFunctional.bellState(LocalFunctional.read('notifications',jsonDecode(jsonEncode(LocalFunctional.bellSnapshot(s)))));
+   final sunday=DateTime(2026,12,6);
+   expect(restored.effective(sunday).first.start,510);
+   expect(restored.effective(sunday).first.section,'أ');
+   expect(restored.vibrationFor(restored.effective(sunday).first).count,5);
+   expect(restored.effective(sunday).first.allowSpeech,false);
+   expect(restored.effective(sunday.add(const Duration(days:1))),isEmpty);
+   expect(restored.reminder,10);expect(restored.endAlert,true);
+   final delayed=bell.delayDay(restored,sunday,0,15);
+   final saved=LocalFunctional.bellState(LocalFunctional.read('notifications',LocalFunctional.bellSnapshot(delayed)));
+   expect(saved.effective(sunday).first.start,525);
+   expect(saved.effective(sunday).first.section,'أ');
+ });
+ test('invalid dates and overlapping exceptional sessions are rejected',(){
+   final s=LocalFunctional.bellState({});
+   final m=LocalFunctional.bellSnapshot(s);
+   m['vacationUntil']='2026-02-31';
+   expect(()=>LocalFunctional.read('notifications',m),throwsFormatException);
+   m['vacationUntil']='';
+   final l=s.week[0].first;
+   s.exceptions['2026-12-06']=bell.DayOverride(lessons:[l,l.copyWith(id:'duplicate')]);
+   expect(()=>LocalFunctional.read('notifications',LocalFunctional.bellSnapshot(s)),throwsFormatException);
+ });
+}
+""",encoding='utf-8')
+print('Studio: bell seasonal schedules, dated exceptions, delay/pause, lesson vibration and announcement policy integrated with original engine.')
