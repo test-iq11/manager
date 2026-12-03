@@ -3124,6 +3124,7 @@ import 'native_actions.dart';
 
 class NativeCustomControls{
   static const key='nativeCustomControls';
+  static const variants=<String,String>{'filled':'ممتلئ','tonal':'هادئ','outlined':'بإطار','text':'نصي','icon':'أيقونة فقط'};
   static const icons=<String,IconData>{'star':Icons.star_outline,'book':Icons.menu_book_outlined,'calendar':Icons.calendar_today_outlined,'chart':Icons.analytics_outlined,'folder':Icons.folder_outlined,'edit':Icons.edit_outlined,'plus':Icons.add,'link':Icons.link};
   static List<Map<String,dynamic>> read(Object? raw){
     if(raw==null)return [];
@@ -3131,7 +3132,8 @@ class NativeCustomControls{
     final rows=(jsonDecode(jsonEncode(raw)) as List).cast<Map<String,dynamic>>();
     final ids=<String>{};
     for(final c in rows){
-      if((c.length!=6&&c.length!=7)||!const {'id','label','color','icon','visible','actions','placement'}.containsAll(c.keys)||c['id'] is! String||!RegExp(r'^custom_[a-z0-9_]{1,40}$').hasMatch(c['id'] as String)||!ids.add(c['id'] as String)||c['label'] is! String||(c['label'] as String).trim().isEmpty||(c['label'] as String).length>60||c['color'] is! String||!RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(c['color'] as String)||!icons.containsKey(c['icon'])||c['visible'] is! bool)throw const FormatException('عنصر مخصص غير صالح');
+      if((c.length<6||c.length>8)||!const {'id','label','color','icon','visible','actions','placement','variant'}.containsAll(c.keys)||c['id'] is! String||!RegExp(r'^custom_[a-z0-9_]{1,40}$').hasMatch(c['id'] as String)||!ids.add(c['id'] as String)||c['label'] is! String||(c['label'] as String).trim().isEmpty||(c['label'] as String).length>60||c['color'] is! String||!RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(c['color'] as String)||!icons.containsKey(c['icon'])||c['visible'] is! bool)throw const FormatException('عنصر مخصص غير صالح');
+      if(c.containsKey('variant')&&!variants.containsKey(c['variant']))throw const FormatException('نوع زر غير مدعوم');
       final steps=NativeActionSequence.read(c['actions'],NativeActions.targets);
       if(steps.last['type']!='route')throw const FormatException('العنصر المخصص يحتاج وجهة مسجلة');
       final placement=c['placement']??'home';
@@ -3150,6 +3152,18 @@ class NativeCustomControls{
     if(placement=='home')return tool==null;
     final current='$scope/$tool';
     return tool!=null&&NativeActions.targets.containsKey(current)&&NativeActions.resolve(placement as String)==NativeActions.resolve(current);
+  }
+  static Widget button(Map r,VoidCallback? action){
+    final color=Color(0xff000000|int.parse((r['color'] as String).substring(1),radix:16));
+    final foreground=ThemeData.estimateBrightnessForColor(color)==Brightness.dark?Colors.white:Colors.black;
+    final icon=Icon(icons[r['icon']]),label=Text(r['label'] as String);
+    return switch(r['variant']??'filled'){
+      'tonal'=>FilledButton.tonalIcon(style:FilledButton.styleFrom(backgroundColor:color.withValues(alpha:.18),foregroundColor:color),onPressed:action,icon:icon,label:label),
+      'outlined'=>OutlinedButton.icon(style:OutlinedButton.styleFrom(foregroundColor:color,side:BorderSide(color:color)),onPressed:action,icon:icon,label:label),
+      'text'=>TextButton.icon(style:TextButton.styleFrom(foregroundColor:color),onPressed:action,icon:icon,label:label),
+      'icon'=>IconButton(tooltip:r['label'] as String,style:IconButton.styleFrom(foregroundColor:color),onPressed:action,icon:icon),
+      _=>FilledButton.icon(style:FilledButton.styleFrom(backgroundColor:color,foregroundColor:foreground),onPressed:action,icon:icon,label:label),
+    };
   }
   static String elementId(String scope,String id)=>'native/$scope/custom/$id';
   static Map<String,dynamic> duplicate(Map c,String id){
@@ -3181,7 +3195,7 @@ class _CustomControlEditorState extends State<CustomControlEditor>{
   }
   Future<void> edit([Map<String,dynamic>? original])async{
     if(widget.routes.isEmpty)return;
-    final c=original==null?<String,dynamic>{'id':nextId(),'label':'','color':'#176B59','icon':'star','visible':true,'placement':'home','actions':[{'type':'route','target':widget.routes.keys.first}]}:Map<String,dynamic>.from(jsonDecode(jsonEncode(original)) as Map);
+    final c=original==null?<String,dynamic>{'id':nextId(),'label':'','color':'#176B59','icon':'star','visible':true,'placement':'home','variant':'filled','actions':[{'type':'route','target':widget.routes.keys.first}]}:Map<String,dynamic>.from(jsonDecode(jsonEncode(original)) as Map);
     final result=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh){
       final actions=(jsonDecode(jsonEncode(c['actions'])) as List).cast<Map<String,dynamic>>();
       final route=actions.last['target'] as String;
@@ -3193,6 +3207,7 @@ class _CustomControlEditorState extends State<CustomControlEditor>{
         DropdownButtonFormField<String>(initialValue:c['icon'] as String,decoration:const InputDecoration(labelText:'الأيقونة'),items:[for(final e in NativeCustomControls.icons.entries)DropdownMenuItem(value:e.key,child:Icon(e.value))],onChanged:(v){if(v!=null)refresh(()=>c['icon']=v);}),
         Wrap(spacing:8,runSpacing:6,children:[for(final hex in ['#176B59','#356BD3','#8056C5','#B74772','#A66E20','#168391','#475569','#B91C1C'])ChoiceChip(label:CircleAvatar(backgroundColor:Color(0xff000000|int.parse(hex.substring(1),radix:16)),radius:10),selected:c['color']==hex,onSelected:(_)=>refresh(()=>c['color']=hex))]),
         DropdownButtonFormField<String>(initialValue:placements.containsKey(placement)?placement:'home',decoration:const InputDecoration(labelText:'الشاشة التي يظهر فيها الزر'),isExpanded:true,items:[for(final e in placements.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v){if(v!=null)refresh(()=>c['placement']=v);}),
+        DropdownButtonFormField<String>(initialValue:(c['variant']??'filled') as String,decoration:const InputDecoration(labelText:'نوع الزر'),items:[for(final e in NativeCustomControls.variants.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(v){if(v!=null)refresh(()=>c['variant']=v);}),
         SwitchListTile(title:const Text('إظهار الزر'),value:c['visible']==true,onChanged:(v)=>refresh(()=>c['visible']=v)),
         const Divider(),const Text('الإجراءات قبل فتح الوظيفة'),
         for(var i=0;i<actions.length-1;i++)Card(child:Column(children:[
@@ -3262,10 +3277,7 @@ canvas_patch('lib/native_preview/native_section.dart',"  void openRoute(String i
     return SizedBox(height:56,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:8,vertical:6),itemCount:rows.length,separatorBuilder:(_,__)=>const SizedBox(width:6),itemBuilder:(c,i){
       final r=rows[i],target=(r['actions'] as List).last['target'] as String;
       final (scope,_)=NativeActions.parse(target);
-      final color=Color(0xff000000|int.parse((r['color'] as String).substring(1),radix:16));
-      return NativeElement(id:NativeCustomControls.elementId(widget.scope,r['id'] as String),title:r['label'] as String,child:FilledButton.icon(
-        style:FilledButton.styleFrom(backgroundColor:color,foregroundColor:ThemeData.estimateBrightnessForColor(color)==Brightness.dark?Colors.white:Colors.black),
-        onPressed:NativeActions.enabled(target,settingsFor(scope))?()=>runCustomControl(r):null,icon:Icon(NativeCustomControls.icons[r['icon']]),label:Text(r['label'] as String)));
+      return NativeElement(id:NativeCustomControls.elementId(widget.scope,r['id'] as String),title:r['label'] as String,child:NativeCustomControls.button(r,NativeActions.enabled(target,settingsFor(scope))?()=>runCustomControl(r):null));
     }));
   }
   void openRoute(String id){""")
@@ -4201,3 +4213,40 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: teacher center can link existing local administrative forms without copying records or bypassing the original save engine.')
+
+# Phase-four custom controls use actual Material callbacks for every variant.
+(root/'test/native_custom_variants_test.dart').write_text("""import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/native_custom_controls.dart';
+Map<String,dynamic> row(String variant)=>{'id':'custom_test','label':'تشغيل','color':'#176B59','icon':'book','visible':true,'variant':variant,'actions':[{'type':'route','target':'khattati/search'}]};
+void main(){
+ test('variants survive cloning and invalid variants are rejected',(){
+   for(final v in NativeCustomControls.variants.keys){
+     final r=row(v);
+     expect(NativeCustomControls.read([r]).single['variant'],v);
+     final copy=NativeCustomControls.duplicate(r,'custom_copy');
+     expect(copy['variant'],v);
+     expect(copy['actions'],r['actions']);
+   }
+   expect(()=>NativeCustomControls.read([row('unknown')]),throwsFormatException);
+   final old=row('filled')..remove('variant');
+   expect(NativeCustomControls.read([old]),hasLength(1));
+ });
+ testWidgets('every button variant executes the same callback and respects disabled state',(tester)async{
+   var count=0;
+   for(final v in NativeCustomControls.variants.keys){
+     final before=count;
+     final r=row(v);
+     await tester.pumpWidget(MaterialApp(home:Scaffold(body:NativeCustomControls.button(r,()=>count++))));
+     await tester.tap(v=='icon'?find.byTooltip('تشغيل'):find.text('تشغيل'));
+     await tester.pump();
+     expect(count,before+1);
+     await tester.pumpWidget(MaterialApp(home:Scaffold(body:NativeCustomControls.button(r,null))));
+     await tester.tap(v=='icon'?find.byTooltip('تشغيل'):find.text('تشغيل'),warnIfMissed:false);
+     await tester.pump();
+     expect(count,before+1);
+   }
+ });
+}
+""",encoding='utf-8')
+print('Studio: native custom button variants preserve their actual callbacks and disabled state.')
