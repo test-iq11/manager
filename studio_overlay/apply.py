@@ -444,7 +444,7 @@ class NativeScreenSurface extends StatelessWidget {
     final accent=color(style['foreground']),background=color(style['background']),border=color(style['border']);
     final shadow=color(style['shadow']),gradientEnd=color(style['gradient']);
     final shape=RoundedRectangleBorder(borderRadius:BorderRadius.circular(radius),side:BorderSide(color:border??colors.outlineVariant,width:number(style,'borderWidth')??1));
-    final cardColor=background??(screen?Color.alphaBlend(colors.primary.withValues(alpha:base.brightness==Brightness.dark?.05:.025),colors.surface):null);
+    final cardColor=background??(screen?Color.alphaBlend(colors.primary.withValues(alpha:base.brightness==Brightness.dark ? 0.05 : 0.025),colors.surface):null);
     final theme=base.copyWith(
       colorScheme:accent==null?colors:colors.copyWith(primary:accent),
       scaffoldBackgroundColor:screen?background:null,
@@ -496,8 +496,8 @@ class NativeScreenSurface extends StatelessWidget {
     dart=dart.replace(anchor,"if(!id.contains('/screen/'))...["+anchor[:-1]+"],",1)
     # Do not wrap typed fields such as appBar, preferred size, painting objects
     # or constructor references. Only ordinary Widget expression positions.
-    rx=re.compile(r'(?P<position>\\breturn\\s+|=>\\s*|\\b(?:child|home):\\s*)(?P<isconst>const\\s+)?(?P<kind>Scaffold|Card)(?:\\.(?:filled|outlined))?\\s*\\(')
-    native_rx=re.compile(r'\\bNativeElement\\s*\\(')
+    rx=re.compile(r'(?P<position>\breturn\s+|=>\s*|\b(?:child|home):\s*)(?P<isconst>const\s+)?(?P<kind>Scaffold|Card)(?:\.(?:filled|outlined))?\s*\(')
+    native_rx=re.compile(r'\bNativeElement\s*\(')
     sites={};rows=[];pending={}
     roots=[project/'lib/native_preview',project/'preview_modules/sajli/lib',project/'preview_modules/library/lib/user']
     for folder in roots:
@@ -517,27 +517,27 @@ class NativeScreenSurface extends StatelessWidget {
                 if kind=='Card' and any(a<=start<b for a,b in manual):continue
                 # Avoid an explicitly typed Scaffold/Card-returning method.
                 prefix=masked[max(0,m.start()-180):m.start()]
-                if re.search(r'\\b(?:Scaffold|Card)\\s+\\w+\\s*\\([^{};]*\\)\\s*(?:\\{\\s*)?$',prefix):continue
+                if re.search(r'\b(?:Scaffold|Card)\s+\w+\s*\([^{};]*\)\s*(?:\{\s*)?$',prefix):continue
                 role='screen' if kind=='Scaffold' else 'card'
                 # Stable source-role IDs; do not derive them from record values.
                 # The lexical position is only a duplicate disambiguator.
-                signature=re.sub(r'\\s+','',source[start:end])
-                key=hashlib.sha256((name+'\\0'+role+'\\0'+signature).encode()).hexdigest()[:16]
+                signature=re.sub(r'\s+','',source[start:end])
+                key=hashlib.sha256((name+'\0'+role+'\0'+signature).encode()).hexdigest()[:16]
                 seen[key]+=1
                 site='native/'+scope+'/'+role+'/'+key+('/'+str(seen[key]) if seen[key]>1 else '')
                 # Extract a source-static Arabic label if present, not a runtime value.
-                literal=re.search(r"""(?:title|label)\\s*:\\s*(?:const\\s+)?Text\\(\\s*(['"])([^'"\\n$]{1,60})\\1""",source[start:end])
-                title=(literal.group(2) if literal else ('تصميم شاشة' if role=='screen' else 'تصميم بطاقة'))+' · '+path.name+':'+str(source.count('\\n',0,start)+1)
+                literal=re.search(r"""(?:title|label)\s*:\s*(?:const\s+)?Text\(\s*(['"])([^'"\n$]{1,60})\1""",source[start:end])
+                title=(literal.group(2) if literal else ('تصميم شاشة' if role=='screen' else 'تصميم بطاقة'))+' · '+path.name+':'+str(source.count('\n',0,start)+1)
                 if site in sites:raise SystemExit('Duplicate screen site '+site)
                 sites[site]=title;counts[role]+=1
                 prefix=('const ' if m.group('isconst') else '')+'NativeScreenSurface(id:'+quote(site)+',title:'+quote(title)+',screen:'+str(role=='screen').lower()+',child:'
                 edits.extend([(start,prefix),(end,')')])
             if not edits:continue
             for pos,fragment in sorted(edits,key=lambda x:x[0],reverse=True):source=source[:pos]+fragment+source[pos:]
-            if "import 'package:madrasati_cards/native_element.dart';" not in source and not re.search(r'^\\s*part of\\b',source,re.M):
+            if "import 'package:madrasati_cards/native_element.dart';" not in source and not re.search(r'^\s*part of\b',source,re.M):
                 anchor="import 'package:flutter/material.dart';"
                 if source.count(anchor)!=1:raise SystemExit('Missing surface import '+name)
-                source=source.replace(anchor,anchor+"\\nimport 'package:madrasati_cards/native_element.dart';",1)
+                source=source.replace(anchor,anchor+"\nimport 'package:madrasati_cards/native_element.dart';",1)
             pending[path]=source
             rows.append({'source':name,'scope':scope,**counts})
     if not sites or not any('/screen/' in x for x in sites):raise SystemExit('No original screens found')
@@ -545,9 +545,9 @@ class NativeScreenSurface extends StatelessWidget {
     # redirectable action. A separate audit distinguishes screens and cards.
     cat=project/'lib/native_preview/native_site_catalog.dart'
     contents=cat.read_text(encoding='utf-8')
-    anchor='};\\nconst nativeRedirectableSites'
+    anchor='};\nconst nativeRedirectableSites'
     if contents.count(anchor)!=1:raise SystemExit('Surface catalog anchor changed')
-    entries=''.join('  '+quote(k)+':'+quote(v)+',\\n' for k,v in sorted(sites.items()))
+    entries=''.join('  '+quote(k)+':'+quote(v)+',\n' for k,v in sorted(sites.items()))
     contents=contents.replace(anchor,entries+anchor,1)
     test=project/'test/native_screen_surfaces_test.dart'
     if test.exists():raise SystemExit('Unexpected screen test')
