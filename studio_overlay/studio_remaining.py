@@ -1542,3 +1542,236 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: bell seasonal schedules, dated exceptions, delay/pause, lesson vibration and announcement policy integrated with original engine.')
+
+
+# Edit the genuine Qawaemi header geometry. Body column IDs, student-name
+# mapping, source template identity and existing data remain unchanged.
+(root/'lib/native_preview/qawaemi/header_policy.dart').write_text("""import 'dart:convert';
+import 'model.dart';
+
+class QawaemiHeaders{
+  static Map<String,dynamic> copy(Map m)=>Map<String,dynamic>.from(jsonDecode(jsonEncode(m)) as Map);
+  static Never fail(String message)=>throw FormatException(message);
+  static Map<String,dynamic> original(Template t)=>copy({'cols':t.cols,'h':t.h,'weights':t.weights,
+    'cells':[for(final c in t.cells){'label':c.label,'dir':c.dir,'x':c.x,'y':c.y,'span':c.span,'rs':c.rs}]});
+  static List<Map<String,dynamic>> cells(Map m)=>(m['cells'] as List).cast<Map<String,dynamic>>();
+  static Map<String,dynamic> check(Map raw){
+    final m=copy(raw);
+    if(m.length!=4||!const {'cols','h','weights','cells'}.containsAll(m.keys))fail('تعريف رأس جدول غير صالح');
+    final cols=m['cols'],h=m['h'],weights=m['weights'],cs=m['cells'];
+    if(cols is! int||cols<1||cols>32||h is! int||h<1||h>8||weights is! List||weights.length!=cols||weights.any((v)=>v is! num||!v.isFinite||v<0.4||v>8)||cs is! List||cs.isEmpty||cs.length>cols*h)fail('أبعاد رأس الجدول غير صالحة');
+    final occupied=<int>{};
+    for(final c in cells(m)){
+      if(c.length!=6||!const {'label','dir','x','y','span','rs'}.containsAll(c.keys)||c['label'] is! String||(c['label'] as String).length>240||!['','btLr','tbRl'].contains(c['dir']))fail('خلية رأس غير صالحة');
+      for(final k in ['x','y','span','rs']){if(c[k] is! int)fail('موضع خلية غير صالح');}
+      final x=c['x'] as int,y=c['y'] as int,w=c['span'] as int,r=c['rs'] as int;
+      if(x<0||y<0||w<1||r<1||x+w>cols||y+r>h)fail('خلية خارج رأس الجدول');
+      for(var dy=y;dy<y+r;dy++){for(var dx=x;dx<x+w;dx++){if(!occupied.add(dy*cols+dx))fail('خلايا متداخلة');}}
+    }
+    if(occupied.length!=cols*h)fail('رأس الجدول يحتوي فراغات غير معرّفة');
+    cells(m).sort((a,b){final y=(a['y'] as int).compareTo(b['y'] as int);return y==0?(a['x'] as int).compareTo(b['x'] as int):y;});
+    return m;
+  }
+  static Map<String,dynamic> validate(Object? raw){
+    if(raw==null)return {};
+    if(raw is! Map||raw.length>60)fail('قوالب القوائم غير صالحة');
+    final result=<String,dynamic>{};
+    for(final e in raw.entries){
+      if(e.key is! String||(e.key as String).length>160||(e.key as String).split('|').length!=2||e.value is! Map)fail('معرف قالب غير صالح');
+      result[e.key as String]=check(e.value as Map);
+    }
+    if(utf8.encode(jsonEncode(result)).length>512*1024)fail('حجم تعديلات رؤوس الجداول يتجاوز الحد');
+    return result;
+  }
+  static Template apply(Template t,Map override){
+    final m=check(override);
+    if(m['cols']!=t.cols||m['h']!=t.h)fail('تغيرت أبعاد القالب الأصلي؛ استعد رأس الجدول قبل تعديله');
+    return Template({'g':t.grade,'m':t.subject,'sourceG':t.sourceGrade,'sourceM':t.sourceSubject,'cols':t.cols,'h':t.h,'sourceRows':t.sourceRows,
+      'cells':m['cells'],'nameCol':t.nameCol,'headerWeights':m['weights']});
+  }
+  static List<Template> applyAll(List<Template> originals,Object? raw){
+    final overrides=validate(raw),ids=originals.map((t)=>t.id).toSet();
+    if(overrides.keys.any((k)=>!ids.contains(k)))fail('قالب معدل غير موجود في المصدر');
+    return [for(final t in originals)overrides.containsKey(t.id)?apply(t,overrides[t.id] as Map):t];
+  }
+  static String key(Map c)=>'${c['x']}:${c['y']}';
+  static Map<String,dynamic> merge(Map raw,Set<String> selected){
+    final m=check(raw),cs=cells(m),chosen=cs.where((c)=>selected.contains(key(c))).toList();
+    if(chosen.length<2||chosen.length!=selected.length)fail('حدد خليتين أو أكثر');
+    final x=chosen.map((c)=>c['x'] as int).reduce((a,b)=>a<b?a:b),y=chosen.map((c)=>c['y'] as int).reduce((a,b)=>a<b?a:b);
+    final right=chosen.map((c)=>(c['x'] as int)+(c['span'] as int)).reduce((a,b)=>a>b?a:b),bottom=chosen.map((c)=>(c['y'] as int)+(c['rs'] as int)).reduce((a,b)=>a>b?a:b);
+    final area=chosen.fold<int>(0,(n,c)=>n+(c['span'] as int)*(c['rs'] as int));
+    if(area!=(right-x)*(bottom-y))fail('يجب أن تشكل الخلايا المحددة مستطيلاً كاملاً');
+    final label=chosen.map((c)=>c['label'] as String).where((s)=>s.isNotEmpty).join('\\n');
+    if(label.length>240)fail('النص المدمج طويل؛ اختصر عناوين الخلايا قبل الدمج');
+    cs.removeWhere((c)=>selected.contains(key(c)));
+    cs.add({'label':label,'dir':'','x':x,'y':y,'span':right-x,'rs':bottom-y});
+    return check(m);
+  }
+  static Map<String,dynamic> split(Map raw,String selected){
+    final m=check(raw),cs=cells(m),index=cs.indexWhere((c)=>key(c)==selected);
+    if(index<0)fail('الخلية غير موجودة');
+    final c=cs.removeAt(index),x=c['x'] as int,y=c['y'] as int;
+    for(var dy=0;dy<(c['rs'] as int);dy++){for(var dx=0;dx<(c['span'] as int);dx++){
+      cs.add({'label':dx==0&&dy==0?c['label']:'','dir':c['dir'],'x':x+dx,'y':y+dy,'span':1,'rs':1});
+    }}
+    return check(m);
+  }
+}
+""",encoding='utf-8')
+(root/'lib/qawaemi_header_editor.dart').write_text("""import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'native_preview/qawaemi/model.dart';
+import 'native_preview/qawaemi/header_policy.dart';
+
+class QawaemiHeaderEditor extends StatefulWidget{
+  const QawaemiHeaderEditor({super.key,required this.initial});
+  final Object? initial;
+  @override State<QawaemiHeaderEditor> createState()=>_QawaemiHeaderEditorState();
+}
+class _QawaemiHeaderEditorState extends State<QawaemiHeaderEditor>{
+  late Map<String,dynamic> overrides=QawaemiHeaders.validate(widget.initial);
+  late final Future<List<Template>> source=load();
+  Future<List<Template>> load()async{
+    final raw=jsonDecode(await rootBundle.loadString('assets/qawaemi/templates.json')) as List;
+    final rows=raw.map((r)=>Template(Map<String,dynamic>.from(r as Map))).toList();
+    QawaemiHeaders.applyAll(rows,overrides);
+    return rows;
+  }
+  String? selected;
+  final chosen=<String>{};
+  int column=0;
+  String error='';
+  final history=<Map<String,dynamic>>[],future=<Map<String,dynamic>>[];
+  Map<String,dynamic> current(Template t)=>overrides.containsKey(t.id)?QawaemiHeaders.copy(overrides[t.id] as Map):QawaemiHeaders.original(t);
+  void checkpoint(){history.add(QawaemiHeaders.copy(overrides));if(history.length>40)history.removeAt(0);future.clear();}
+  void update(Template t,Map next){
+    try{final checked=QawaemiHeaders.check(next);setState((){checkpoint();overrides[t.id]=checked;error='';chosen.clear();});}
+    catch(e){setState(()=>error=e.toString());}
+  }
+  void undo(bool redo){
+    final from=redo?future:history,to=redo?history:future;
+    if(from.isEmpty)return;
+    setState((){to.add(QawaemiHeaders.copy(overrides));overrides=from.removeLast();chosen.clear();error='';});
+  }
+  Future<void> edit(Template t,Map c)async{
+    final draft=current(t),rows=QawaemiHeaders.cells(draft),id=QawaemiHeaders.key(c);
+    final item=Map<String,dynamic>.of(rows.firstWhere((r)=>QawaemiHeaders.key(r)==id));
+    final changed=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(title:const Text('تحرير خلية الرأس'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      TextFormField(initialValue:item['label'] as String,maxLength:240,maxLines:3,decoration:const InputDecoration(labelText:'عنوان الخلية'),onChanged:(v)=>item['label']=v),
+      DropdownButtonFormField<String>(initialValue:item['dir'] as String,decoration:const InputDecoration(labelText:'اتجاه النص'),items:const [DropdownMenuItem(value:'',child:Text('أفقي')),DropdownMenuItem(value:'btLr',child:Text('عمودي من الأسفل')),DropdownMenuItem(value:'tbRl',child:Text('عمودي من الأعلى'))],onChanged:(v){if(v!=null)refresh(()=>item['dir']=v);}),
+    ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(ctx,item),child:const Text('اعتماد الخلية'))])));
+    if(changed==null||!mounted)return;
+    rows[rows.indexWhere((r)=>QawaemiHeaders.key(r)==id)]=changed;
+    update(t,draft);
+  }
+  void merge(Template t){try{update(t,QawaemiHeaders.merge(current(t),chosen));}catch(e){setState(()=>error=e.toString());}}
+  void split(Template t){try{update(t,QawaemiHeaders.split(current(t),chosen.single));}catch(e){setState(()=>error=e.toString());}}
+  void save(){try{Navigator.pop(context,QawaemiHeaders.validate(overrides));}catch(e){setState(()=>error=e.toString());}}
+  Widget header(Template t,Map current){
+    final weights=(current['weights'] as List).cast<num>(),xs=<double>[0];
+    for(final w in weights){xs.add(xs.last+w*42);}
+    final width=xs.last,height=t.h*58.0;
+    return SingleChildScrollView(scrollDirection:Axis.horizontal,child:SizedBox(width:width,height:height,child:Stack(children:[
+      for(final c in QawaemiHeaders.cells(current))
+        Positioned(right:xs[c['x'] as int],top:(c['y'] as int)*58.0,width:xs[(c['x'] as int)+(c['span'] as int)]-xs[c['x'] as int],height:(c['rs'] as int)*58.0,
+          child:InkWell(onTap:()=>setState((){final k=QawaemiHeaders.key(c);if(!chosen.add(k))chosen.remove(k);}),onLongPress:()=>edit(t,c),child:Container(decoration:BoxDecoration(color:chosen.contains(QawaemiHeaders.key(c))?Theme.of(context).colorScheme.primaryContainer:Theme.of(context).colorScheme.surfaceContainerHigh,border:Border.all(color:Theme.of(context).colorScheme.outline)),alignment:Alignment.center,padding:const EdgeInsets.all(2),child:Text(c['label'].toString(),maxLines:4,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center,style:const TextStyle(fontSize:11))))),
+    ])));
+  }
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('محرر خلايا قوائمي'),actions:[IconButton(tooltip:'تراجع',onPressed:history.isEmpty?null:()=>undo(false),icon:const Icon(Icons.undo)),IconButton(tooltip:'إعادة',onPressed:future.isEmpty?null:()=>undo(true),icon:const Icon(Icons.redo))]),body:FutureBuilder<List<Template>>(future:source,builder:(ctx,s){
+    if(s.hasError)return Center(child:Text('تعذر تحميل القوالب: ${s.error}'));
+    if(!s.hasData)return const Center(child:CircularProgressIndicator());
+    final rows=s.data!,t=rows.firstWhere((t)=>t.id==selected,orElse:()=>rows.first),draft=current(t);
+    final w=(draft['weights'] as List)[column.clamp(0,t.cols-1).toInt()] as num;
+    return ListView(padding:const EdgeInsets.all(12),children:[
+      const Text('تحرير هندسة رأس الجدول الأصلي. لا يُعاد ترتيب أعمدة الدرجات أو أرقام القيد أو أسماء التلاميذ. تُطبق الأبعاد والعناوين في معاينة قوائمي وPDF وWord وExcel.'),
+      DropdownButtonFormField<String>(key:ValueKey(t.id),initialValue:t.id,isExpanded:true,decoration:const InputDecoration(labelText:'قالب الصف والمادة'),items:[for(final item in rows)DropdownMenuItem(value:item.id,child:Text(item.grade+' • '+item.subject,overflow:TextOverflow.ellipsis))],onChanged:(v){if(v!=null)setState((){selected=v;chosen.clear();column=0;error='';});}),
+      Card(child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Text('${t.cols} عموداً • ${t.h} صفوف رأس • ${QawaemiHeaders.cells(draft).length} خلية'),
+        const Text('انقر لتحديد الخلايا؛ اضغط مطولاً لتحرير عنوان خلية. مرّر أفقياً لمشاهدة الأعمدة.'),
+        header(t,draft),
+        Wrap(spacing:6,runSpacing:6,children:[
+          OutlinedButton.icon(onPressed:chosen.length==1?()=>edit(t,QawaemiHeaders.cells(draft).firstWhere((c)=>QawaemiHeaders.key(c)==chosen.single)):null,icon:const Icon(Icons.edit),label:const Text('تحرير النص')),
+          OutlinedButton.icon(onPressed:chosen.length>1?()=>merge(t):null,icon:const Icon(Icons.call_merge),label:const Text('دمج المحدد')),
+          OutlinedButton.icon(onPressed:chosen.length==1?()=>split(t):null,icon:const Icon(Icons.call_split),label:const Text('تقسيم الخلية')),
+          OutlinedButton.icon(onPressed:chosen.isEmpty?null:()=>setState(()=>chosen.clear()),icon:const Icon(Icons.clear),label:const Text('إلغاء التحديد')),
+        ]),
+      ]))),
+      Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(children:[
+        DropdownButtonFormField<int>(key:ValueKey('column-'+t.id),initialValue:column.clamp(0,t.cols-1).toInt(),decoration:const InputDecoration(labelText:'العمود المراد تغيير عرضه'),items:[for(var i=0;i<t.cols;i++)DropdownMenuItem(value:i,child:Text('العمود ${i+1}'))],onChanged:(v){if(v!=null)setState(()=>column=v);}),
+        ListTile(title:Text('عرض نسبي: '+w.toStringAsFixed(2)),subtitle:Slider(value:w.toDouble(),min:.4,max:8,divisions:76,onChanged:(v){
+          final next=current(t);(next['weights'] as List)[column]=double.parse(v.toStringAsFixed(2));
+          setState(()=>overrides[t.id]=next);
+        },onChangeStart:(_)=>checkpoint(),onChangeEnd:(_)=>setState(()=>error=''))),
+      ]))),
+      OutlinedButton.icon(onPressed:overrides.containsKey(t.id)?()=>setState((){checkpoint();overrides.remove(t.id);chosen.clear();}):null,icon:const Icon(Icons.restore),label:const Text('استعادة هذا القالب الأصلي')),
+      if(error.isNotEmpty)Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+      FilledButton.icon(onPressed:save,icon:const Icon(Icons.save),label:Text('حفظ تعديلات ${overrides.length} قالب في المسودة')),
+    ]);
+  }));
+}
+""",encoding='utf-8')
+canvas_patch('lib/native_preview/qawaemi/model.dart',"  final String grade,subject,sourceGrade,sourceSubject; final int cols,h,sourceRows; final List<Cell> cells;","  final String grade,subject,sourceGrade,sourceSubject; final int cols,h,sourceRows; final List<Cell> cells;\n  final int? fixedNameCol;\n  final List<double>? fixedWeights;")
+canvas_patch('lib/native_preview/qawaemi/model.dart',"sourceRows=j['sourceRows'] as int,cells=","sourceRows=j['sourceRows'] as int,fixedNameCol:j['nameCol'] as int?,fixedWeights:(j['headerWeights'] as List?)?.map((v)=>(v as num).toDouble()).toList(),cells=".replace('fixedNameCol:','fixedNameCol=').replace('fixedWeights:','fixedWeights='))
+canvas_patch('lib/native_preview/qawaemi/model.dart',"int get nameCol => cells.firstWhere","int get nameCol => fixedNameCol??cells.firstWhere")
+canvas_patch('lib/native_preview/qawaemi/model.dart',"List<double> get weights => List<double>.generate","List<double> get weights => fixedWeights??List<double>.generate")
+canvas_patch('lib/local_functional.dart',"import 'native_preview/bell/domain.dart' as bell;","import 'native_preview/bell/domain.dart' as bell;\nimport 'native_preview/qawaemi/header_policy.dart';")
+canvas_patch('lib/local_functional.dart',"keys(listDefaults.keys);number('count'","keys([...listDefaults.keys,'templateOverrides']);if(map.containsKey('templateOverrides'))map['templateOverrides']=QawaemiHeaders.validate(map['templateOverrides']);number('count'")
+canvas_patch('lib/local_functional.dart',"static Map<String,String> paperValues(Object? raw)=>read('lists',raw).map","static Map<String,String> paperValues(Object? raw)=>(read('lists',raw)..remove('templateOverrides')).map")
+canvas_patch('lib/native_preview/qawaemi/main.dart',"import 'model.dart';","import 'model.dart';\nimport 'header_policy.dart';")
+canvas_patch('lib/native_preview/qawaemi/main.dart',"originals=List.of(templates);await store.init();","originals=QawaemiHeaders.applyAll(templates,LocalFunctional.read('lists',widget.design[LocalFunctional.key])['templateOverrides']);await store.init();")
+canvas_patch('lib/functional_workbench.dart',"import 'local_functional.dart';","import 'local_functional.dart';\nimport 'qawaemi_header_editor.dart';")
+canvas_patch('lib/functional_workbench.dart',"  Future<void> parameters()async{","""  Future<void> listHeaders()async{
+    final local=LocalFunctional.read('lists',draft[LocalFunctional.key]);
+    final next=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>QawaemiHeaderEditor(initial:local['templateOverrides'])));
+    if(next!=null&&mounted)setLocal({...local,'templateOverrides':next});
+  }
+  Future<void> parameters()async{""")
+canvas_patch('lib/functional_workbench.dart',"      if(scope=='lists'||scope=='questions')entry(Icons.settings,","      if(scope=='lists')entry(Icons.table_chart_outlined,'تحرير خلايا رؤوس القوائم','دمج وتقسيم وعناوين واتجاه النص وعرض الأعمدة؛ يستخدم القوالب الأصلية',listHeaders),\n      if(scope=='lists'||scope=='questions')entry(Icons.settings,")
+(root/'test/qawaemi_header_policy_test.dart').write_text("""import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
+import 'package:archive/archive.dart';
+import 'package:xml/xml.dart';
+import '../lib/local_functional.dart';
+import '../lib/native_preview/qawaemi/header_policy.dart';
+import '../lib/native_preview/qawaemi/model.dart';
+import '../lib/native_preview/qawaemi/exports.dart';
+import '../lib/native_preview/qawaemi/paper.dart';
+
+void main(){
+ TestWidgetsFlutterBinding.ensureInitialized();
+ test('all 51 bundled source templates have valid, non-overlapping full header coverage',()async{
+   final rows=jsonDecode(await rootBundle.loadString('assets/qawaemi/templates.json')) as List;
+   expect(rows.length,51);
+   for(final raw in rows){final t=Template(Map<String,dynamic>.from(raw as Map));final m=QawaemiHeaders.check(QawaemiHeaders.original(t));expect(QawaemiHeaders.apply(t,m).nameCol,t.nameCol);}
+ });
+ test('header merge and split preserve body identities and appear in original Office exports',(){
+   final t=Template({'g':'الأول','m':'الرياضيات','sourceG':'الأول','sourceM':'الرياضيات','cols':4,'h':2,'sourceRows':20,
+     'cells':[{'label':'ت','dir':'','x':0,'y':0,'span':1,'rs':2},{'label':'اسم التلميذ','dir':'','x':1,'y':0,'span':1,'rs':2},
+       for(var y=0;y<2;y++)for(var x=2;x<4;x++){'label':'درجة ${x} ${y}','dir':'','x':x,'y':y,'span':1,'rs':1}]});
+   final original=QawaemiHeaders.original(t);
+   final merged=QawaemiHeaders.merge(original,{'2:0','3:0','2:1','3:1'});
+   final m=QawaemiHeaders.apply(t,merged);
+   expect(m.nameCol,t.nameCol);expect(m.cols,t.cols);expect(m.cells.length,3);
+   expect(QawaemiHeaders.cells(original).length,6);
+   final split=QawaemiHeaders.split(merged,'2:0');
+   expect(QawaemiHeaders.cells(split).length,6);
+   expect(()=>QawaemiHeaders.merge(original,{'2:0','3:1'}),throwsFormatException);
+   final policy=LocalFunctional.read('lists',{'templateOverrides':{t.id:merged}});
+   expect(LocalFunctional.paperValues(policy).containsKey('templateOverrides'),false);
+   final restored=QawaemiHeaders.applyAll([t],LocalFunctional.read('lists',jsonDecode(jsonEncode(policy)))['templateOverrides']).single;
+   final values=defaults()..addAll({'grade':'الأول','subject':'الرياضيات','names':'١ | تلميذ'});
+   final p=fittedPages(restored,values,{});
+   expect(p.first.value(0,1),'تلميذ');
+   final word=ZipDecoder().decodeBytes(makeDocx(p));
+   final xlsx=ZipDecoder().decodeBytes(makeXlsx(p));
+   final w=XmlDocument.parse(utf8.decode(word.files.firstWhere((f)=>f.name=='word/document.xml').content as List<int>));
+   expect(w.descendants.whereType<XmlElement>().any((e)=>e.name.local=='gridSpan'&&e.getAttribute('w:val')=='2'),true);
+   final x=XmlDocument.parse(utf8.decode(xlsx.files.firstWhere((f)=>f.name=='xl/worksheets/sheet1.xml').content as List<int>));
+   expect(x.descendants.whereType<XmlElement>().any((e)=>e.name.local=='mergeCell'&&e.getAttribute('ref')=='C5:D6'),true);
+ });
+}
+""",encoding='utf-8')
+print('Studio: native Qawaemi header editing, safe merge/split and widths applied to original renderer and exporters.')
