@@ -1208,7 +1208,7 @@ bool possiblePageObstruction(Uint8List pixels,int w,int h,{Uint8List? skinMask})
       }
     }
     final solid=queue.length/((maxX-minX+1)*(maxY-minY+1));
-    final minArea=skinCount>queue.length*.35?.022:.045;
+    final minArea=skinCount>queue.length*.35 ? .022 : .045;
     if(edge&&interior>area*.012&&queue.length>area*minArea&&solid>.48&&maxX-minX>=2&&maxY-minY>=2)return true;
   }}
   return false;
