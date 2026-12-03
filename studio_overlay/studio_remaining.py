@@ -3411,3 +3411,245 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: encrypted pre-change history and individual row restoration with current-schema and dependency validation integrated.')
+
+
+# Sajli's actual student record and attendance engine consume a typed
+# owner-managed schema. Keep old values when fields are hidden. All
+# experimental student data remain in the isolated in-memory module.
+(root/'preview_modules/sajli/lib/student_policy.dart').write_text("""import 'dart:convert';
+class StudentPolicy{
+  static const types={'text':'نص','number':'رقم','check':'نعم / لا','choice':'اختيار'};
+  static const categories={'present':'حاضر','absent':'غائب','excused':'بعذر','late':'متأخر'};
+  static List<Map<String,dynamic>> rows(Object? v)=>(v as List? ?? []).cast<Map<String,dynamic>>();
+  static Map<String,dynamic> read(Object? raw){
+    if(raw==null)return {'fields':<dynamic>[],'attendance':<dynamic>[]};
+    if(raw is! Map||raw.keys.any((k)=>!['fields','attendance'].contains(k)))throw const FormatException('تعريف سجلي غير صالح');
+    final m=Map<String,dynamic>.from(jsonDecode(jsonEncode(raw)) as Map);
+    m.putIfAbsent('fields',()=> <dynamic>[]);m.putIfAbsent('attendance',()=> <dynamic>[]);
+    for(final k in ['fields','attendance']){
+      if(m[k] is! List||(m[k] as List).length>(k=='fields'?24:12))throw const FormatException('عدد التعريفات يتجاوز الحد');
+      final ids=<String>{},labels=<String>{};
+      for(final row in rows(m[k])){
+        final id=row['id'],label=row['label'];
+        if(id is! String||!RegExp(k=='fields'?r'^field_[a-z0-9_]{1,40}$':r'^state_[a-z0-9_]{1,40}$').hasMatch(id)||!ids.add(id)||label is! String||label.trim().isEmpty||label.length>60||!labels.add(label.trim()))throw const FormatException('معرف أو اسم مكرر أو غير صالح');
+        if(k=='fields'){
+          if(row.keys.any((v)=>!const {'id','label','type','required','hidden','report','options'}.contains(v))||!types.containsKey(row['type'])||['required','hidden','report'].any((v)=>row[v] is! bool))throw const FormatException('حقل تلميذ غير صالح');
+          if(row['type']=='choice'){
+            final options=row['options'];
+            if(options is! List||options.isEmpty||options.length>40||options.any((v)=>v is! String||v.trim().isEmpty||v.length>60)||options.toSet().length!=options.length)throw const FormatException('خيارات الحقل غير صالحة');
+          }
+        }else if(row.length!=4||!const {'id','label','category','active'}.containsAll(row.keys)||!categories.containsKey(row['category'])||row['active'] is! bool||categories.containsValue(label.trim())){throw const FormatException('حالة حضور غير صالحة');}
+      }
+    }
+    return m;
+  }
+  static Map<String,dynamic> values(Map student)=>Map<String,dynamic>.from(jsonDecode(jsonEncode(student['customData']??{})) as Map);
+  static void validate(Map policy,Map values){
+    for(final f in rows(policy['fields'])){
+      if(f['hidden']==true)continue;
+      final v=values[f['id']];
+      if(v==null||v is String&&v.trim().isEmpty){
+        if(f['required']==true)throw FormatException('${f['label']} مطلوب');
+        continue;
+      }
+      final ok=switch(f['type']){'text'=>v is String&&v.length<=500,'number'=>v is num&&v.isFinite&&v.abs()<=1e12,'check'=>v is bool,'choice'=>v is String&&(f['options'] as List).contains(v),_=>false};
+      if(!ok)throw FormatException('قيمة غير صالحة: ${f['label']}');
+    }
+  }
+  static String display(Object? v)=>v==null?'—':v is bool?(v?'نعم':'لا'):v.toString();
+}
+""".replace('$','$'),encoding='utf-8')
+(root/'lib/student_policy_editor.dart').write_text("""import 'package:flutter/material.dart';
+import 'package:sajli/student_policy.dart';
+
+class StudentPolicyEditor extends StatefulWidget{
+  const StudentPolicyEditor({super.key,required this.initial});
+  final Object? initial;
+  @override State<StudentPolicyEditor> createState()=>_StudentPolicyEditorState();
+}
+class _StudentPolicyEditorState extends State<StudentPolicyEditor>{
+  late final draft=StudentPolicy.read(widget.initial);
+  String error='';
+  List<Map<String,dynamic>> list(String kind)=>StudentPolicy.rows(draft[kind]);
+  String nextId(String kind){for(var i=1;;i++){final id=(kind=='fields'?'field_':'state_')+i.toString();if(!list(kind).any((r)=>r['id']==id))return id;}}
+  Future<void> edit(String kind,[Map<String,dynamic>? original])async{
+    final field=kind=='fields';
+    final value=original==null?<String,dynamic>{'id':nextId(kind),'label':'',if(field)...{'type':'text','required':false,'hidden':false,'report':false}else...{'category':'excused','active':true}}:Map<String,dynamic>.of(original);
+    String options=(value['options'] as List? ?? []).join('\\n');
+    final result=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(title:Text(field?'خصائص حقل التلميذ':'تعريف حالة حضور'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      TextFormField(initialValue:value['label'] as String,maxLength:60,decoration:const InputDecoration(labelText:'الاسم'),onChanged:(v)=>value['label']=v.trim()),
+      if(field)...[
+        if(original==null)DropdownButtonFormField<String>(initialValue:value['type'] as String,decoration:const InputDecoration(labelText:'نوع البيانات'),items:[for(final e in StudentPolicy.types.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(v){if(v!=null)refresh(()=>value['type']=v);})else Text('النوع ثابت لحماية البيانات: '+StudentPolicy.types[value['type']]!),
+        if(value['type']=='choice')TextFormField(initialValue:options,maxLines:4,decoration:const InputDecoration(labelText:'الخيارات، كل خيار في سطر'),onChanged:(v)=>options=v),
+        SwitchListTile(title:const Text('إلزامي عند حفظ التلميذ'),value:value['required']==true,onChanged:(v)=>refresh(()=>value['required']=v)),
+        SwitchListTile(title:const Text('إخفاء دون حذف البيانات'),value:value['hidden']==true,onChanged:(v)=>refresh(()=>value['hidden']=v)),
+        SwitchListTile(title:const Text('السماح بإدراجه في تقرير التلميذ'),subtitle:const Text('متوقف افتراضياً للخصوصية'),value:value['report']==true,onChanged:(v)=>refresh(()=>value['report']=v)),
+      ]else...[
+        if(original==null)DropdownButtonFormField<String>(initialValue:value['category'] as String,decoration:const InputDecoration(labelText:'احتسابها ضمن الإحصائيات'),items:[for(final e in StudentPolicy.categories.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(v){if(v!=null)refresh(()=>value['category']=v);})else Text('التصنيف ثابت حتى لا تتغير الإحصائيات السابقة: '+StudentPolicy.categories[value['category']]!),
+        SwitchListTile(title:const Text('إتاحتها للتسجيل الجديد'),value:value['active']==true,onChanged:(v)=>refresh(()=>value['active']=v)),
+      ],
+    ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:(){if(field&&value['type']=='choice')value['options']=options.split('\\n').map((v)=>v.trim()).where((v)=>v.isNotEmpty).toList();else{value.remove('options');}Navigator.pop(ctx,value);},child:const Text('اعتماد'))])));
+    if(result==null||!mounted)return;
+    try{
+      final current=list(kind);
+      final next=[...current];if(original==null){next.add(result);}else{next[current.indexOf(original)]=result;}
+      final checked=StudentPolicy.read({...draft,kind:next});
+      setState((){draft[kind]=checked[kind];error='';});
+    }catch(e){setState(()=>error=e.toString());}
+  }
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('حقول سجلي وحالات الحضور')),body:ListView(padding:const EdgeInsets.all(12),children:[
+    const Text('تُضاف الحقول إلى نموذج التلميذ الأصلي. الإخفاء يحفظ البيانات القديمة. حالات الحضور المخصصة تدخل في الإحصائيات تحت التصنيف المحدد.'),
+    for(final kind in ['fields','attendance'])Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(children:[
+      ListTile(leading:CircleAvatar(backgroundColor:kind=='fields'?const Color(0xff356bd3):const Color(0xff168d73),child:Icon(kind=='fields'?Icons.badge_outlined:Icons.fact_check_outlined,color:Colors.white)),title:Text(kind=='fields'?'حقول التلميذ':'حالات الحضور')),
+      ReorderableListView.builder(shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),itemCount:list(kind).length,onReorder:(a,b)=>setState((){if(b>a)b--;final rows=list(kind);rows.insert(b,rows.removeAt(a));}),itemBuilder:(c,i){final r=list(kind)[i];return ListTile(key:ValueKey(r['id']),title:Text(r['label'] as String),subtitle:Text(kind=='fields'?(StudentPolicy.types[r['type']]!+(r['hidden']==true?' • مخفي':'')):(StudentPolicy.categories[r['category']]!+(r['active']==true?'':' • معطل للتسجيل الجديد'))),onTap:()=>edit(kind,r));}),
+      OutlinedButton.icon(onPressed:list(kind).length>=(kind=='fields'?24:12)?null:()=>edit(kind),icon:const Icon(Icons.add),label:Text(kind=='fields'?'إضافة حقل':'إضافة حالة')),
+    ]))),
+    if(error.isNotEmpty)Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+  ]),bottomNavigationBar:SafeArea(child:Padding(padding:const EdgeInsets.all(12),child:FilledButton.icon(onPressed:()=>Navigator.pop(context,StudentPolicy.read(draft)),icon:const Icon(Icons.save),label:const Text('حفظ تعريفات سجلي')))));
+}
+""",encoding='utf-8')
+canvas_patch('lib/local_functional.dart',"import 'native_preview/bell/domain.dart' as bell;","import 'native_preview/bell/domain.dart' as bell;\nimport 'package:sajli/student_policy.dart';")
+canvas_patch('lib/local_functional.dart',"keys(recordDefaults.keys);for(final k","keys([...recordDefaults.keys,'studentPolicy']);if(map.containsKey('studentPolicy'))map['studentPolicy']=StudentPolicy.read(map['studentPolicy']);for(final k")
+canvas_patch('lib/local_functional.dart',"data['calc']=weights;for(final k in ['rounding','missingMonthly'","data['calc']=weights;if(policy.containsKey('studentPolicy'))data['studentPolicy']=StudentPolicy.read(policy['studentPolicy']);for(final k in ['rounding','missingMonthly'")
+canvas_patch('lib/functional_workbench.dart',"import 'local_functional.dart';","import 'local_functional.dart';\nimport 'student_policy_editor.dart';")
+canvas_patch('lib/functional_workbench.dart',"  Future<void> parameters()async{","""  Future<void> studentPolicy()async{
+    final local=LocalFunctional.read('records',draft[LocalFunctional.key]);
+    final result=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>StudentPolicyEditor(initial:local['studentPolicy'])));
+    if(result!=null&&mounted)setLocal({...local,'studentPolicy':result});
+  }
+  Future<void> parameters()async{""")
+canvas_patch('lib/functional_workbench.dart',"      if(scope=='records')entry(Icons.calculate,","      if(scope=='records')entry(Icons.badge_outlined,'حقول التلميذ وحالات الحضور','إضافة حقول أصلية وتحديد تصنيف حالات الحضور والتقارير',studentPolicy),\n      if(scope=='records')entry(Icons.calculate,")
+p=root/'lib/functional_workbench.dart'
+s=p.read_text(encoding='utf-8')
+s=s.replace("if(scope=='records')const Text('تحرير مخطط الحقول الأصلية والتحقق المخصص غير مدعوم بعد. قواعد احتساب الدرجات المحلية أدناه مرتبطة بالمحرك.'),","if(scope=='records')const Text('حقول التلميذ وحالات الحضور وقواعد الدرجات مرتبطة بالمصدر المحلي المضمّن، ولا تغير سجلات المدرسة الحقيقية.'),")
+p.write_text(s,encoding='utf-8')
+canvas_patch('preview_modules/sajli/lib/records.dart',"import 'dart:convert';","import 'dart:convert';\nimport 'student_policy.dart';")
+canvas_patch('preview_modules/sajli/lib/records.dart',"  final Json data;","""  final Json data;
+  Map<String,dynamic> get studentPolicy=>StudentPolicy.read(data['studentPolicy']);
+  List<Json> get studentFields=>StudentPolicy.rows(studentPolicy['fields']).where((f)=>f['hidden']!=true).toList();
+  Map<String,String> get attendanceOptions=>{...attendanceLabels,for(final r in StudentPolicy.rows(studentPolicy['attendance']))r['id'] as String:r['label'] as String};
+  Map<String,String> attendanceChoices(Object? selected)=>{...attendanceLabels,for(final r in StudentPolicy.rows(studentPolicy['attendance']))if(r['active']==true||r['id']==selected)r['id'] as String:r['label'] as String,if(selected is String&&selected.isNotEmpty&&!attendanceOptions.containsKey(selected))selected:'حالة سابقة'};
+  String attendanceCategory(Object? status){
+    if(attendanceLabels.containsKey(status))return status as String;
+    final row=StudentPolicy.rows(studentPolicy['attendance']).where((r)=>r['id']==status).firstOrNull;
+    return row?['category'] as String? ?? '';
+  }
+  Map<String,int> attendanceDetailedSummary(String id,String month){
+    final counts=<String,int>{for(final k in attendanceOptions.keys)k:0};
+    for(final e in object(data['attendance']).entries){
+      if(!e.key.startsWith('$month-'))continue;
+      final code=object(e.value)[id]?.toString();
+      if(code!=null&&counts.containsKey(code))counts[code]=counts[code]!+1;
+    }
+    return counts;
+  }""")
+canvas_patch('preview_modules/sajli/lib/records.dart',"      final status = object(entry.value)[id]?.toString();\n      if (result.containsKey(status)) result[status!] = result[status]! + 1;","      final status = attendanceCategory(object(entry.value)[id]);\n      if (result.containsKey(status)) result[status] = result[status]! + 1;")
+# Extend the existing native edit dialog, preserving every original field.
+canvas_patch('preview_modules/sajli/lib/main.dart',"import 'records.dart';","import 'records.dart';\nimport 'student_policy.dart';")
+canvas_patch('preview_modules/sajli/lib/main.dart',"    var notes = student?['notes']?.toString() ?? '';","    var notes = student?['notes']?.toString() ?? '';\n    final extra=StudentPolicy.values(student??{});\n    String validation='';")
+p=root/'preview_modules/sajli/lib/main.dart'
+s=p.read_text(encoding='utf-8')
+start=s.index('  Future<void> editStudent(')
+end=s.index('  Future<void> editCourse(',start)
+part=s[start:end]
+anchor="decoration: const InputDecoration(labelText: 'ملاحظات'),"
+i=part.index(anchor)
+# Find the trailing comma on the wrapper constructor line after decoration.
+i=part.index('\n',i)
+j=part.index('\n',i+1)
+# Actual original TextFormField may have a NativeElement wrapper; preserve
+# all closing parentheses and add the new widgets at the children boundary.
+boundary=part.index('                  ],',j)
+part=part[:boundary]+"""                    if(records.studentFields.isNotEmpty)const Divider(),
+                    for(final f in records.studentFields)Builder(builder:(c){
+                      final key=f['id'] as String,label=f['label'] as String;
+                      final v=extra[key];
+                      if(f['type']=='check')return SwitchListTile(title:Text(label),value:v==true,onChanged:(v)=>setDialog(()=>extra[key]=v));
+                      if(f['type']=='choice'){
+                        final options=(f['options'] as List).cast<String>();
+                        return DropdownButtonFormField<String>(initialValue:options.contains(v)?v as String:null,decoration:InputDecoration(labelText:label),isExpanded:true,items:[for(final choice in options)DropdownMenuItem(value:choice,child:Text(choice))],onChanged:(v)=>setDialog(()=>extra[key]=v));
+                      }
+                      return TextFormField(key:ValueKey(key),initialValue:v?.toString()??'',maxLength:500,keyboardType:f['type']=='number'?const TextInputType.numberWithOptions(decimal:true,signed:true):TextInputType.text,decoration:InputDecoration(labelText:label+(f['required']==true?' *':'')),onChanged:(v)=>extra[key]=f['type']=='number'?(v.trim().isEmpty?null:num.tryParse(asciiDigits(v))??v):v);
+                    }),
+                    if(validation.isNotEmpty)Text(validation,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+"""+part[boundary:]
+before="""onPressed: () => Navigator.pop(dialog, (
+                    name: typed.trim(),
+                    gender: gender,
+                    number: number.trim(),
+                    notes: notes.trim(),
+                    archive: false,
+                  )),"""
+after="""onPressed: () {
+                    try{
+                      StudentPolicy.validate(records.studentPolicy,extra);
+                      Navigator.pop(dialog,(
+                        name:typed.trim(),gender:gender,number:number.trim(),notes:notes.trim(),archive:false,
+                      ));
+                    }catch(e){setDialog(()=>validation=e.toString());}
+                  },"""
+assert part.count(before)==1,'Sajli custom save anchor'
+part=part.replace(before,after,1)
+part=part.replace("'number': value.number.isEmpty ? 'ST-$newId' : value.number,","'number': value.number.isEmpty ? 'ST-$newId' : value.number,\n          if(extra.isNotEmpty)'customData':extra,")
+part=part.replace("'number': value.number,\n          });","'number': value.number,\n            if(extra.isNotEmpty)'customData':extra,\n          });")
+s=s[:start]+part+s[end:]
+# Dynamic attendance state selections and aggregates in actual native UI.
+s=s.replace("attendanceLabels[status]","records.attendanceOptions[status]")
+s=s.replace("final status=statuses[id(pupil)]?.toString()??'';","final status=records.attendanceCategory(statuses[id(pupil)]);")
+s=s.replace("...attendanceLabels}.entries","...records.attendanceChoices(draft[id(s)])}.entries")
+s=s.replace("statuses[id(s)] == 'present'","records.attendanceCategory(statuses[id(s)]) == 'present'")
+s=s.replace("['absent', 'excused'].contains(statuses[id(s)])","['absent', 'excused'].contains(records.attendanceCategory(statuses[id(s)]))")
+s=s.replace("!attendanceLabels.containsKey(statuses[id(s)])","!records.attendanceOptions.containsKey(statuses[id(s)])")
+s=s.replace("...attendanceLabels.entries,","...records.attendanceChoices(statuses[id(s)]).entries,")
+p.write_text(s,encoding='utf-8')
+canvas_patch('preview_modules/sajli/lib/student_sheet.dart',"import 'records.dart';","import 'records.dart';\nimport 'student_policy.dart';")
+canvas_patch('preview_modules/sajli/lib/student_sheet.dart',"value:attendanceLabels.containsKey(widget.records.attendance(date)[_studentId])","value:widget.records.attendanceChoices(widget.records.attendance(date)[_studentId]).containsKey(widget.records.attendance(date)[_studentId])")
+canvas_patch('preview_modules/sajli/lib/student_sheet.dart',"for(final entry in attendanceLabels.entries)","for(final entry in widget.records.attendanceChoices(widget.records.attendance(date)[_studentId]).entries)")
+canvas_patch('preview_modules/sajli/lib/student_sheet.dart',"  List<Widget> _notes(BuildContext context) => [","""  List<Widget> _notes(BuildContext context) => [
+    if(widget.records.studentFields.isNotEmpty)...[
+      Text('البيانات الإضافية',style:Theme.of(context).textTheme.titleMedium),
+      for(final f in widget.records.studentFields)ListTile(title:Text(f['label'] as String),subtitle:Text(StudentPolicy.display(StudentPolicy.values(widget.student)[f['id']]))),
+    ],""")
+canvas_patch('preview_modules/sajli/lib/report_data.dart',"import 'records.dart';","import 'records.dart';\nimport 'student_policy.dart';")
+p=root/'preview_modules/sajli/lib/report_data.dart'
+s=p.read_text(encoding='utf-8')
+s=s.replace('...attendanceLabels.values','...records.attendanceOptions.values').replace('...attendanceLabels.keys.map','...records.attendanceOptions.keys.map').replace('attendanceLabels.values.toList()','records.attendanceOptions.values.toList()').replace('[attendanceLabels.keys.map','[records.attendanceOptions.keys.map').replace('records.attendanceSummary(id(s), monthKey)','records.attendanceDetailedSummary(id(s), monthKey)').replace('records.attendanceSummary(studentId, monthKey)','records.attendanceDetailedSummary(studentId, monthKey)')
+p.write_text(s,encoding='utf-8')
+canvas_patch('preview_modules/sajli/lib/report_data.dart',"      if (kind == ReportKind.student || fields.contains(ParentField.grades)) {","""      if(kind==ReportKind.student){
+        final fields=records.studentFields.where((f)=>f['report']==true).toList();
+        final values=StudentPolicy.values(student);
+        if(fields.isNotEmpty)sections.add(ReportSection('البيانات الإضافية',['الحقل','القيمة'],[for(final f in fields)[f['label'] as String,StudentPolicy.display(values[f['id']])]]));
+      }
+      if (kind == ReportKind.student || fields.contains(ParentField.grades)) {""")
+(root/'test/sajli_student_policy_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import 'package:sajli/student_policy.dart';
+import 'package:sajli/records.dart';
+import '../lib/local_functional.dart';
+
+void main(){
+ test('native custom attendance states contribute to aggregate and detailed summaries',(){
+   final data=<String,dynamic>{'attendance':<String,dynamic>{}};
+   final policy={'fields':<dynamic>[],'attendance':[{'id':'state_medical','label':'إجازة طبية','category':'excused','active':true}]};
+   LocalFunctional.applyRecords(data,{'studentPolicy':policy});
+   final r=Records(data);
+   r.setAttendance('2026-12-06','one','state_medical');
+   r.setAttendance('2026-12-07','one','excused');
+   expect(r.attendanceSummary('one','2026-12')['excused'],2);
+   expect(r.attendanceDetailedSummary('one','2026-12')['state_medical'],1);
+   expect(r.attendanceDetailedSummary('one','2026-12')['excused'],1);
+   expect(r.attendanceChoices(null)['state_medical'],'إجازة طبية');
+   data['studentPolicy']['attendance'][0]['active']=false;
+   expect(r.attendanceChoices(null).containsKey('state_medical'),false);
+   expect(r.attendanceChoices('state_medical')['state_medical'],'إجازة طبية');
+   expect(r.attendanceSummary('one','2026-12')['excused'],2);
+ });
+ test('custom student fields validate required typed values and hiding retains historical data',(){
+   final p=StudentPolicy.read({'fields':[{'id':'field_bus','label':'رقم الحافلة','type':'number','required':true,'hidden':false,'report':false}]});
+   expect(()=>StudentPolicy.validate(p,{}),throwsFormatException);
+   final values={'field_bus':12};StudentPolicy.validate(p,values);
+   p['fields'][0]['hidden']=true;StudentPolicy.validate(p,values);
+   expect(values['field_bus'],12);
+ });
+}
+""",encoding='utf-8')
+print('Studio: actual Sajli student form fields, validation, report opt-in and custom classified attendance integrated.')
