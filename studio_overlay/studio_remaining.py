@@ -732,3 +732,107 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
  });
  test('old profiles do not embed images silently'""")
 print('Studio: bounded positioned PDF header canvas integrated with actual exporter.')
+
+
+# Native Office canvas: Word VML shapes and Excel DrawingML objects preserve
+# normalized coordinates, z-order, data binding and original editable tables.
+# Repetition of the free canvas is PDF-only; Office places it once.
+canvas_patch('lib/advanced_forms_export.dart',"  static Uint8List word(Map p){", """  static String canvasText(Map p,Map block){
+    if(block['kind']=='text')return block['text'] as String;
+    final rows=AdvancedForms.maps(p['rows']).where((r)=>r['id']==block['rowId']);
+    final fields=PrintTemplate.fields(p).where((f)=>f['id']==block['fieldId']&&!['image','file','attachment'].contains(f['type']));
+    if(rows.isEmpty||fields.isEmpty)return 'الحقل غير متاح';
+    final values=rows.first['values'] as Map,all=AdvancedForms.maps(p['fields']);
+    return AdvancedForms.visible(fields.first,values,all)?AdvancedForms.display(AdvancedForms.value(fields.first,values,all)):'الحقل غير متاح';
+  }
+  static int canvasImageIndex(Map p,Map block,List<({ReportMedia media,Uint8List png})> pics){
+    final ri=AdvancedForms.maps(p['rows']).indexWhere((r)=>r['id']==block['rowId']);
+    final ci=PrintTemplate.fields(p).indexWhere((f)=>f['id']==block['fieldId']);
+    return ri<0||ci<0?-1:pics.indexWhere((item)=>item.media.row==ri+1&&item.media.column==ci);
+  }
+  static String canvasColor(Map t,Map b)=>(b['color'] as String? ?? t['bodyColor'] as String).substring(1).toUpperCase();
+  static String canvasAlignment(Map b)=>['left','right','center'].contains(b['align'])?b['align'] as String:'center';
+  static Uint8List word(Map p){""")
+canvas_patch('lib/advanced_forms_export.dart',"    final body=StringBuffer();body.write(para", """    String wordCanvas(){
+      final blocks=(t['canvas'] as List).cast<Map>();
+      if(blocks.isEmpty)return '';
+      final height=(t['canvasHeight'] as int).toDouble(),width=available/20;
+      final out=StringBuffer('<w:p><w:pPr><w:spacing w:after="0" w:before="0" w:line="${(height*20).round()}" w:lineRule="exact"/></w:pPr>');
+      for(var i=0;i<blocks.length;i++){
+        final b=blocks[i],id=1000+i;
+        double part(String k)=>(b[k] as int)/100;
+        final x=width*part('x'),y=height*part('y'),w=width*part('w'),h=height*part('h');
+        final color=canvasColor(t,b),rect=b['kind']=='rectangle';
+        final pic=b['kind']=='image'?canvasImageIndex(p,b,pics):-1;
+        final style='position:absolute;margin-left:${x.toStringAsFixed(2)}pt;margin-top:${y.toStringAsFixed(2)}pt;width:${w.toStringAsFixed(2)}pt;height:${h.toStringAsFixed(2)}pt;z-index:${i+1};mso-position-horizontal-relative:margin;mso-position-vertical-relative:text';
+        out.write('<w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" id="Canvas$id" style="$style" filled="f" stroked="${rect?'t':'f'}" strokecolor="#$color" strokeweight="${b['border']??1}pt">');
+        if(pic>=0){
+          mediaFiles['word/media/canvas$id.png']=pics[pic].png;
+          imageRels.write('<Relationship Id="rId$id" Type="$_office/image" Target="media/canvas$id.png"/>');
+          out.write('<v:imagedata r:id="rId$id"/>');
+        }else if(!rect){
+          final content=b['kind']=='image'?'الصورة غير متاحة':canvasText(p,b);
+          out.write('<v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:pPr><w:bidi/><w:jc w:val="${canvasAlignment(b)}"/></w:pPr>${run(content,(b['fontSize'] as int?)??t['fontSize'] as int,color)}</w:p></w:txbxContent></v:textbox>');
+        }
+        out.write('</v:rect></w:pict></w:r>');
+      }
+      return (out..write('</w:p>')).toString();
+    }
+    final body=StringBuffer();body.write(wordCanvas());body.write(para""")
+# The reserved first Excel row is independent of the editable data table.
+# Existing image anchors and merged heading rows are shifted using header.
+canvas_patch('lib/advanced_forms_export.dart',"final rows=[[ '${p['heading']}'],if(t['subtitle']!='') ['${t['subtitle']}'],...table(p)];final header=t['subtitle']==''?1:2;", """final blocks=(t['canvas'] as List).cast<Map>(),reserve=blocks.isEmpty?0:1;
+    final canvasHeight=(t['canvasHeight'] as int).toDouble();
+    final rows=[if(reserve==1)<String>[],[ '${p['heading']}'],if(t['subtitle']!='') ['${t['subtitle']}'],...table(p)];final header=(t['subtitle']==''?1:2)+reserve;""")
+canvas_patch('lib/advanced_forms_export.dart',"${i<header?(t['headingSize'] as int)+8:math.max((t['rowHeight'] as int).toDouble(),heights[i]??0.0)}","${reserve==1&&i==0?canvasHeight:i<header?(t['headingSize'] as int)+8:math.max((t['rowHeight'] as int).toDouble(),heights[i]??0.0)}")
+canvas_patch('lib/advanced_forms_export.dart',"    if(pics.isNotEmpty){mediaFiles['xl/drawings/drawing1.xml']", """    final sheetWidth=widths.fold<int>(0,(a,b)=>a+b)*31.5;
+    for(var i=0;i<blocks.length;i++){
+      final b=blocks[i],id=1000+i;
+      double part(String k)=>(b[k] as int)/100;
+      final x=(sheetWidth*part('x')*12700).round(),y=(canvasHeight*part('y')*12700).round();
+      final cx=(sheetWidth*part('w')*12700).round(),cy=(canvasHeight*part('h')*12700).round();
+      final color=canvasColor(t,b),rect=b['kind']=='rectangle';
+      final pic=b['kind']=='image'?canvasImageIndex(p,b,pics):-1;
+      anchors.write('<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>$x</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>$y</xdr:rowOff></xdr:from><xdr:ext cx="$cx" cy="$cy"/>');
+      if(pic>=0){
+        mediaFiles['xl/media/canvas$id.png']=pics[pic].png;
+        imageRels.write('<Relationship Id="rId$id" Type="$_office/image" Target="../media/canvas$id.png"/>');
+        anchors.write('<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="$id" name="Canvas $id"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId$id"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>');
+      }else{
+        final alignment=switch(canvasAlignment(b)){'left'=>'l','right'=>'r',_=>'ctr'};
+        final content=b['kind']=='image'?'الصورة غير متاحة':rect?'':canvasText(p,b);
+        final line=rect?'<a:ln w="${((b['border'] as int?)??1)*12700}"><a:solidFill><a:srgbClr val="$color"/></a:solidFill></a:ln>':'<a:ln><a:noFill/></a:ln>';
+        anchors.write('<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="$id" name="Canvas $id"/><xdr:cNvSpPr txBox="${rect?0:1}"/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/>$line</xdr:spPr><xdr:txBody><a:bodyPr wrap="square" anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="$alignment" rtl="1"/><a:r><a:rPr lang="ar-IQ" sz="${((b['fontSize'] as int?)??t['fontSize'] as int)*100}"><a:solidFill><a:srgbClr val="$color"/></a:solidFill><a:latin typeface="${xml(t['font'] as String)}"/><a:cs typeface="${xml(t['font'] as String)}"/></a:rPr><a:t>${xml(content)}</a:t></a:r></a:p></xdr:txBody></xdr:sp>');
+      }
+      anchors.write('<xdr:clientData/></xdr:oneCellAnchor>');
+    }
+    if(anchors.isNotEmpty){mediaFiles['xl/drawings/drawing1.xml']""")
+canvas_patch('lib/advanced_forms_export.dart',"widths.length<2?'':'<mergeCells count=\"$header\">${[for(var i=1;i<=header;i++)","widths.length<2?'':'<mergeCells count=\"${header-reserve}\">${[for(var i=1+reserve;i<=header;i++)")
+canvas_patch('lib/advanced_forms_export.dart',"${pics.isEmpty?'':'<Default Extension=\"png\"","${anchors.isEmpty?'':'<Default Extension=\"png\"")
+canvas_patch('lib/advanced_forms_export.dart',"${pics.isEmpty?'':'<drawing r:id=\"rId1\"/>'}","${anchors.isEmpty?'':'<drawing r:id=\"rId1\"/>'}")
+canvas_patch('lib/print_template_page.dart',"مساحة تصميم حرة — PDF","مساحة تصميم حرة — PDF وWord وExcel")
+canvas_patch('lib/print_template_page.dart',"ترتيب الطبقات يطبق في ملف PDF فقط.","تُصدّر العناصر وطبقاتها إلى الصيغ الثلاث. المعاينة الدقيقة وتكرار المساحة في كل صفحة متاحان في PDF؛ وقد تختلف طريقة عرض Office حسب البرنامج.")
+canvas_patch('lib/print_template_page.dart',"تكرار التصميم أعلى جميع الصفحات","تكرار التصميم أعلى جميع صفحات PDF")
+canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do not embed images silently'", """ test('Office canvas writes positioned text, frames and images while keeping editable table',(){
+ final p=mediaPage();
+ final t=p['printTemplate'] as Map;
+ t['canvasHeight']=100;
+ t['canvas']=[{'kind':'rectangle','x':0,'y':0,'w':100,'h':100,'color':'#2563EB'},{'kind':'text','x':5,'y':10,'w':50,'h':30,'text':'عنوان حر','fontSize':14},{'kind':'image','x':60,'y':15,'w':30,'h':70,'rowId':'row_001','fieldId':'photo'}];
+ final word=ZipDecoder().decodeBytes(AdvancedFormsExport.word(p));
+ final excel=ZipDecoder().decodeBytes(AdvancedFormsExport.excel(p));
+ for(final a in [word,excel]){
+   for(final f in a.files.where((f)=>f.name.endsWith('.xml')||f.name.endsWith('.rels'))){XmlDocument.parse(utf8.decode(f.content as List<int>));}
+   expect(a.files.any((f)=>f.name.endsWith('canvas1002.png')),isTrue);
+ }
+ final w=XmlDocument.parse(utf8.decode(word.files.firstWhere((f)=>f.name=='word/document.xml').content as List<int>));
+ expect(w.descendants.whereType<XmlElement>().where((e)=>e.name.local=='rect').length,3);
+ expect(w.descendants.whereType<XmlElement>().where((e)=>e.name.local=='tbl').length,1);
+ expect(w.innerText,contains('عنوان حر'));
+ final x=XmlDocument.parse(utf8.decode(excel.files.firstWhere((f)=>f.name=='xl/drawings/drawing1.xml').content as List<int>));
+ expect(x.descendants.whereType<XmlElement>().where((e)=>e.name.local=='sp').length,2);
+ expect(x.innerText,contains('عنوان حر'));
+ final sheet=XmlDocument.parse(utf8.decode(excel.files.firstWhere((f)=>f.name=='xl/worksheets/sheet1.xml').content as List<int>));
+ expect(sheet.descendants.whereType<XmlElement>().firstWhere((e)=>e.name.local=='row').getAttribute('ht'),'100.0');
+ });
+ test('old profiles do not embed images silently'""")
+print('Studio: real Office canvas and structural export tests integrated.')
