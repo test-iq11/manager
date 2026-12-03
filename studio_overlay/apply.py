@@ -901,3 +901,123 @@ def _keep_native_content_key():
     source=source.replace(anchor,"      GestureDetector(key:const ValueKey('native-original-content'),behavior:HitTestBehavior.deferToChild,onLongPress:",1)
     p.write_text(source,encoding='utf-8')
 _keep_native_content_key()
+
+# Verify actual original SQLite values, not merely table row counts, in both
+# the offline integration tool and the Android copy-migration bridge.
+def _migration_integrity():
+    p=project/'tools/module_migrations.py'
+    source=p.read_text(encoding='utf-8')
+    def rep(a,b):
+        nonlocal source
+        if source.count(a)!=1:raise SystemExit('Migration integrity anchor: '+a[:100])
+        source=source.replace(a,b,1)
+    rep("            before=counts()\n            for step,sql in zip(plan['steps'],ops):","""            import hashlib, struct
+            def fingerprint(table, columns):
+                # A commutative 256-bit sum of typed row SHA-256 digests
+                # preserves multiplicity and is independent of query order.
+                mask=(1<<256)-1
+                total=0
+                projection=','.join(ident(column) for column in columns)
+                for row in db.execute('SELECT '+projection+' FROM '+ident(table)):
+                    h=hashlib.sha256()
+                    for value in row:
+                        if value is None: tag,raw=b'N',b''
+                        elif isinstance(value,int): tag,raw=b'I',str(value).encode('ascii')
+                        elif isinstance(value,float): tag,raw=b'R',struct.pack('>d',value)
+                        elif isinstance(value,str): tag,raw=b'T',value.encode('utf-8')
+                        elif isinstance(value,bytes): tag,raw=b'B',value
+                        else: raise ValueError('unsupported SQLite value')
+                        h.update(tag); h.update(len(raw).to_bytes(8,'big')); h.update(raw)
+                    total=(total+int.from_bytes(h.digest(),'big'))&mask
+                return total
+            before=counts()
+            original_columns={name:[r[1] for r in db.execute('PRAGMA table_info('+ident(name)+')')] for name in before}
+            if any(not columns for columns in original_columns.values()): raise ValueError('table without supported columns')
+            original_digests={name:fingerprint(name,columns) for name,columns in original_columns.items()}
+            current_columns={name:list(columns) for name,columns in original_columns.items()}
+            for step,sql in zip(plan['steps'],ops):""")
+    rep("                db.execute(sql)\n            after=counts()","""                db.execute(sql)
+                if step['op']=='renameColumn' and step['table'] in current_columns:
+                    current_columns[step['table']]=[step['to'] if col==step['from'] else col for col in current_columns[step['table']]]
+            after=counts()""")
+    rep("            if any(after.get(k)!=v for k,v in before.items()): raise ValueError('existing row counts changed')","""            if any(after.get(k)!=v for k,v in before.items()): raise ValueError('existing row counts changed')
+            if any(fingerprint(name,current_columns[name])!=digest for name,digest in original_digests.items()):
+                raise ValueError('existing SQLite values changed; migration rolled back')""")
+    kotlin=project/'tools/ModuleMigrationBridge.kt'
+    k=kotlin.read_text(encoding='utf-8')
+    def kr(a,b):
+        nonlocal k
+        if k.count(a)!=1:raise SystemExit('Android migration integrity anchor: '+a[:100])
+        k=k.replace(a,b,1)
+    kr("                            val before=counts()\n                            sql.forEachIndexed { index, statement ->","""                            fun fingerprint(tableName:String, columns:List<String>):java.math.BigInteger {
+                                require(columns.isNotEmpty()) { "Table without supported columns" }
+                                val projection=columns.joinToString(",") { ident(it) }
+                                val modulus=java.math.BigInteger.ONE.shiftLeft(256)
+                                var total=java.math.BigInteger.ZERO
+                                db.rawQuery("SELECT "+projection+" FROM "+ident(tableName),null).use { c ->
+                                    while(c.moveToNext()){
+                                        val hash=java.security.MessageDigest.getInstance("SHA-256")
+                                        for(i in 0 until c.columnCount){
+                                            val type=c.getType(i)
+                                            val bytes=when(type){
+                                                android.database.Cursor.FIELD_TYPE_NULL -> byteArrayOf()
+                                                android.database.Cursor.FIELD_TYPE_INTEGER -> c.getLong(i).toString().toByteArray(Charsets.US_ASCII)
+                                                android.database.Cursor.FIELD_TYPE_FLOAT -> java.nio.ByteBuffer.allocate(8).putDouble(c.getDouble(i)).array()
+                                                android.database.Cursor.FIELD_TYPE_STRING -> c.getString(i).toByteArray(Charsets.UTF_8)
+                                                android.database.Cursor.FIELD_TYPE_BLOB -> c.getBlob(i)
+                                                else -> error("Unsupported SQLite value")
+                                            }
+                                            hash.update(type.toByte())
+                                            hash.update(java.nio.ByteBuffer.allocate(8).putLong(bytes.size.toLong()).array())
+                                            hash.update(bytes)
+                                        }
+                                        total=total.add(java.math.BigInteger(1,hash.digest())).mod(modulus)
+                                    }
+                                }
+                                return total
+                            }
+                            val before=counts()
+                            val currentColumns=mutableMapOf<String,List<String>>()
+                            for(name in before.keys){
+                                val columns=mutableListOf<String>()
+                                db.rawQuery("PRAGMA table_info("+ident(name)+")",null).use { c ->
+                                    while(c.moveToNext())columns.add(c.getString(1))
+                                }
+                                currentColumns[name]=columns
+                            }
+                            val originalDigests=currentColumns.mapValues { (name,columns) -> fingerprint(name,columns) }
+                            sql.forEachIndexed { index, statement ->""")
+    kr("                                db.execSQL(statement)\n                            }\n                            val after=counts()","""                                db.execSQL(statement)
+                                if(step["op"]=="renameColumn"){
+                                    val name=step["table"] as String
+                                    val columns=currentColumns[name]
+                                    if(columns!=null)currentColumns[name]=columns.map { if(it==step["from"]) step["to"] as String else it }
+                                }
+                            }
+                            val after=counts()""")
+    kr('                            require(before.all { (name,count) -> after[name]==count }) { "Existing table row counts changed" }','''                            require(before.all { (name,count) -> after[name]==count }) { "Existing table row counts changed" }
+                            require(originalDigests.all { (name,digest) -> fingerprint(name,currentColumns.getValue(name))==digest }) { "Existing SQLite values changed; migration rolled back" }''')
+    testpath=project/'tools/test_module_tools.py'
+    tests=testpath.read_text(encoding='utf-8')
+    anchor="if __name__=='__main__':unittest.main()"
+    if tests.count(anchor)!=1:raise SystemExit('Migration integrity test anchor changed')
+    tests=tests.replace(anchor,""" def test_migration_retains_typed_original_values_and_rename_chain(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d); db=p/'source.db'
+   with sqlite3.connect(db) as c:
+    c.execute('CREATE TABLE samples(id INTEGER PRIMARY KEY, value, note TEXT)')
+    original=[(1,None,'عربي'),(2,42,'نص'),(3,3.25,''),(4,sqlite3.Binary(b'\\x00\\xff'),'ملف'),(5,'42','نص')]
+    c.executemany('INSERT INTO samples VALUES(?,?,?)',original)
+    c.execute('PRAGMA user_version=1')
+   migrate(db,{'from':1,'to':2,'steps':[{'op':'renameColumn','table':'samples','from':'value','to':'first_value'},{'op':'renameColumn','table':'samples','from':'first_value','to':'new_value'},{'op':'addColumn','table':'samples','column':'extra','type':'TEXT'}]},p/'before.db')
+   with sqlite3.connect(db) as c:
+    self.assertEqual(c.execute('SELECT id,new_value,note FROM samples ORDER BY id').fetchall(),original)
+    self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],2)
+   with sqlite3.connect(p/'before.db') as c:
+    self.assertEqual(c.execute('SELECT id,value,note FROM samples ORDER BY id').fetchall(),original)
+"""+anchor,1)
+    p.write_text(source,encoding='utf-8')
+    kotlin.write_text(k,encoding='utf-8')
+    testpath.write_text(tests,encoding='utf-8')
+    print('Studio: typed row-value fingerprints before/after SQLite migration, including rename chains.')
+_migration_integrity()
