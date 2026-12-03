@@ -2369,3 +2369,58 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: automatic cross-table calculations integrated into real local save, with dependency ordering and atomic validation.')
+
+
+# Replace the old synthetic-preview route regression with a stronger test:
+# open the actual library screen, edit a genuine control, adjust general
+# properties, and verify the original section remains mounted.
+canvas_patch('lib/native_preview/native_section.dart',"  final raw=await SharedPreferencesAsync().getString('plan_draft_${repo}_$branch');","  final raw=repo.isEmpty?null:await SharedPreferencesAsync().getString('plan_draft_${repo}_$branch');")
+canvas_patch('lib/native_preview/native_section.dart',"final raw=await SharedPreferencesAsync().getString('catalog_draft_${name}_$branch')??await rootBundle.loadString","final raw=(repo.isEmpty?null:await SharedPreferencesAsync().getString('catalog_draft_${name}_$branch'))??await rootBundle.loadString")
+canvas_patch('test/manager_material_routes_test.dart',"import 'package:flutter/material.dart';","import 'package:flutter/material.dart';\nimport 'package:madrasati_cards/native_element.dart';\nimport 'package:flutter/services.dart';\nimport '../lib/appearance_editor.dart';\nimport '../lib/native_preview/native_section.dart';")
+p=root/'test/manager_material_routes_test.dart'
+s=p.read_text(encoding='utf-8')
+start=s.index("      await tester.tap(find.text('التصميم المتقدم'));")
+end=s.index("      expect(tester.takeException(),isNull);",start)
+s=s[:start]+"""      await tester.runAsync(()async{
+        await rootBundle.loadString('packages/iraqi_school_library_dual/assets/library_seed.json');
+        await tester.tap(find.text('تصميم القسم مباشرة'));await tester.pump();
+        final deadline=DateTime.now().add(const Duration(seconds:15));
+        while(DateTime.now().isBefore(deadline)){
+          await Future<void>.delayed(const Duration(milliseconds:50));await tester.pump();
+          if(find.byType(NativeElement).evaluate().isNotEmpty||find.textContaining('تعذر فتح المعاينة:').evaluate().isNotEmpty)break;
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(AppearanceEditor),findsOneWidget);
+      expect(find.byType(NativeSectionPreview),findsOneWidget);
+      expect(find.textContaining('تعذر فتح المعاينة:'),findsNothing);
+      expect(find.text('بطاقة المعاينة'),findsNothing);
+      expect(find.text('تجربة زر وحوار'),findsNothing);
+      expect(find.byType(NativeElement),findsWidgets);
+      final sectionState=tester.state(find.byType(NativeSectionPreview));
+      final controller=tester.widget<NativeElementScope>(find.byType(NativeElementScope).first).notifier!;
+      await tester.tap(find.byTooltip('تحرير العناصر الأصلية').first);await tester.pumpAndSettle();
+      final controls=find.byWidgetPredicate((w)=>w is GestureDetector&&w.key is ValueKey<String>&&(w.key as ValueKey<String>).value.startsWith('native-edit-')).hitTestable();
+      expect(controls,findsWidgets);
+      final control=controls.first;
+      final id=(tester.widget<GestureDetector>(control).key as ValueKey<String>).value.substring('native-edit-'.length);
+      await tester.tap(control);await tester.pumpAndSettle();
+      expect(find.text('تطبيق خصائص العنصر'),findsOneWidget);
+      final color=find.byKey(const ValueKey('native-color-background-#356BD3'));
+      await Scrollable.ensureVisible(tester.element(color),alignment:.5);await tester.pumpAndSettle();
+      await tester.tap(color.hitTestable());await tester.pumpAndSettle();
+      await tester.tap(find.text('تطبيق خصائص العنصر'));await tester.pumpAndSettle();
+      expect(controller.style(id)['background'],'#356BD3');
+      await tester.tap(find.text('الخصائص'));await tester.pumpAndSettle();
+      expect(find.text('خصائص التصميم'),findsOneWidget);
+      await tester.tap(find.text('حقول الإدخال').hitTestable().first);await tester.pumpAndSettle();
+      expect(tester.state(find.byType(NativeSectionPreview)),same(sectionState));
+      await tester.tap(find.byTooltip('تبديل إضاءة المعاينة').first);await tester.pumpAndSettle();
+      expect(tester.state(find.byType(NativeSectionPreview)),same(sectionState));
+      await tester.tap(find.byTooltip('طي لوحة الخصائص'));await tester.pumpAndSettle();
+      expect(controller.style(id)['background'],'#356BD3');
+      await tester.tap(find.text('حفظ تصميم القسم في المسودة'));await tester.pumpAndSettle();
+      expect(find.byType(AppearanceEditor),findsNothing);
+"""+s[end:]
+p.write_text(s,encoding='utf-8')
+print('Studio: production route regression now exercises the real source control, live property panel and save transaction.')
