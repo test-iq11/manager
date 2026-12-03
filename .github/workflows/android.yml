@@ -198,6 +198,28 @@ jobs:
             cp build/app/outputs/flutter-apk/app-release.apk dist/Madrasati-Admin-TEST.apk
           fi
           sha256sum dist/*.apk > dist/SHA256SUMS.txt
+      - name: Enable Android emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test installed APK on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ADMIN_APK_DIST: ${{ steps.project.outputs.directory }}/dist
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash studio_overlay/android_smoke.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: madrasati-admin-device-smoke
+          path: build/admin-device-smoke
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
           name: madrasati-admin-apk
