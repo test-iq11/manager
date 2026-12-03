@@ -115,6 +115,11 @@ jobs:
           actual={p.name for p in root.glob('*.png') if p.stat().st_size>1000 and p.read_bytes()[:8]==b'\x89PNG\r\n\x1a\n'}
           assert actual==expected, f'Missing visual audit screenshots: {expected-actual}'
           print('Verified 32 Flutter-rendered screenshots (not manual visual approval).')
+          inner_routes=['questions_exams','questions_bank','questions_formula','questions_draw','questions_table','questions_grades','questions_plans','questions_schedule','questions_templates','questions_elements','questions_today','questions_schoolImport','questions_importBook','schoolTools_curriculum']
+          inner_expected={f'{r}_{m}_{v}.png' for r in inner_routes for m in ['light','dark'] for v in ['original','edit']}
+          inner_actual={p.name for p in (root/'inner').glob('*.png') if p.stat().st_size>1000 and p.read_bytes()[:8]==b'\x89PNG\r\n\x1a\n'}
+          assert inner_actual==inner_expected, f'Incomplete inner-route screenshots: {inner_expected-inner_actual}'
+          print('Verified 56 additional inner-route render captures; no manual visual approval implied.')
           PY
       - uses: actions/upload-artifact@v7
         if: always()
@@ -158,16 +163,37 @@ jobs:
           MADRASATI_ADMIN_KEY_PASSWORD: ${{ secrets.ADMIN_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          build_release() {
+            local attempt log delay
+            for attempt in 1 2 3 4; do
+              log="$RUNNER_TEMP/admin-gradle-build-$attempt.log"
+              if flutter build apk --release 2>&1 | tee "$log"; then
+                return 0
+              fi
+              # Retry only known transient dependency download failures.
+              if ! grep -Eiq 'Received status code (429|502|503|504)|Connection reset|Read timed out|Temporary failure in name resolution|Remote host terminated the handshake' "$log"; then
+                echo "::error::Build failed without a recognized transient network error."
+                return 1
+              fi
+              if [[ "$attempt" == 4 ]]; then
+                echo "::error::Dependency service remains unavailable after four attempts."
+                return 1
+              fi
+              case "$attempt" in 1) delay=30;; 2) delay=90;; *) delay=180;; esac
+              echo "::warning::Transient dependency download error; retry $((attempt+1))/4 after ${delay}s."
+              sleep "$delay"
+            done
+          }
           if [[ -n "$KEY_B64" ]]; then
             export MADRASATI_ADMIN_KEYSTORE="$RUNNER_TEMP/admin.jks"
             printf '%s' "$KEY_B64" | base64 -d > "$MADRASATI_ADMIN_KEYSTORE"
             trap 'rm -f "$MADRASATI_ADMIN_KEYSTORE"' EXIT
-            flutter build apk --release
+            build_release
             mkdir -p dist
             cp build/app/outputs/flutter-apk/app-release.apk dist/Madrasati-Admin.apk
           else
             echo '::warning::No admin keystore configured. Building TEST APK only; do not distribute.'
-            flutter build apk --release
+            build_release
             mkdir -p dist
             cp build/app/outputs/flutter-apk/app-release.apk dist/Madrasati-Admin-TEST.apk
           fi
