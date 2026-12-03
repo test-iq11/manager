@@ -3738,3 +3738,140 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: new native Qawaemi templates integrated with header editor, roster mapping and export pipeline.')
+
+
+# Real SQLite schema inspection and additive migration, for selected
+# standalone database copies. Never access another application's sandbox.
+# Existing runtime and offline migration tools share a constrained operation set.
+canvas_patch('tools/ModuleMigrationBridge.kt',"            if (call.method != \"migrateCopy\")", """            if (call.method == "inspectCopy") {
+                val bytes = call.argument<ByteArray>("database")
+                if (bytes == null || bytes.size !in 100..(32*1024*1024)) {
+                    result.error("MIGRATION","Invalid database",null); return@setMethodCallHandler
+                }
+                Thread {
+                    val dir = File(context.cacheDir, "module-inspect-" + java.util.UUID.randomUUID())
+                    try {
+                        require(dir.mkdir())
+                        require(bytes.copyOfRange(0,16).contentEquals("SQLite format 3\\u0000".toByteArray(Charsets.US_ASCII)))
+                        val file=File(dir,"copy.db"); file.writeBytes(bytes)
+                        val report=SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
+                            db.rawQuery("PRAGMA quick_check",null).use { require(it.moveToFirst() && it.getString(0)=="ok") { "Integrity check failed" } }
+                            val tables=mutableListOf<Map<String,Any?>>()
+                            db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",null).use { cursor ->
+                                while(cursor.moveToNext()) {
+                                    require(tables.size<128) { "Too many tables" }
+                                    val name=cursor.getString(0)
+                                    if(!identifier.matches(name)) continue
+                                    val columns=mutableListOf<Map<String,Any?>>()
+                                    db.rawQuery("PRAGMA table_info("+ident(name)+")",null).use { c ->
+                                        while(c.moveToNext()) {
+                                            require(columns.size<256) { "Too many columns" }
+                                            columns.add(mapOf("name" to c.getString(1),"type" to c.getString(2),"required" to (c.getInt(3)!=0),"pk" to c.getInt(5)))
+                                        }
+                                    }
+                                    val count=db.rawQuery("SELECT COUNT(*) FROM "+ident(name),null).use { c -> c.moveToFirst(); c.getLong(0) }
+                                    tables.add(mapOf("name" to name,"columns" to columns,"rows" to count))
+                                }
+                            }
+                            mapOf("version" to db.version,"tables" to tables)
+                        }
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { result.success(report) }
+                    } catch(e:Exception) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { result.error("MIGRATION",e.message,null) }
+                    } finally { dir.deleteRecursively() }
+                }.start()
+                return@setMethodCallHandler
+            }
+            if (call.method != "migrateCopy")""")
+canvas_patch('tools/ModuleMigrationBridge.kt','                            else -> error("Unsupported migration operation")',"""                            "createTable" -> {
+                                require(step.keys==setOf("op","table")) { "Invalid table definition" }
+                                "CREATE TABLE $table (id INTEGER PRIMARY KEY)"
+                            }
+                            "createIndex" -> {
+                                require(step.keys==setOf("op","table","column","index")) { "Invalid index definition" }
+                                "CREATE INDEX ${ident(step["index"])} ON $table (${ident(step["column"])})"
+                            }
+                            else -> error("Unsupported migration operation")""")
+canvas_patch('tools/ModuleMigrationBridge.kt',"                            sql.forEach { db.execSQL(it) }", """                            fun counts(): Map<String,Long> {
+                                val output=mutableMapOf<String,Long>()
+                                db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",null).use { c ->
+                                    while(c.moveToNext()){
+                                        val name=c.getString(0)
+                                        require(identifier.matches(name)) { "Unsupported table name; migration cancelled" }
+                                        output[name]=db.rawQuery("SELECT COUNT(*) FROM "+ident(name),null).use { rows -> rows.moveToFirst(); rows.getLong(0) }
+                                    }
+                                }
+                                return output
+                            }
+                            val before=counts()
+                            sql.forEach { db.execSQL(it) }
+                            val after=counts()
+                            require(before.all { (name,count) -> after[name]==count }) { "Existing table row counts changed" }""")
+canvas_patch('tools/module_migrations.py',"        else: raise ValueError('unsupported migration operation')","""        elif s.get('op')=='createTable' and set(s)=={'op','table'}:
+            ops.append(f'CREATE TABLE {ident(s["table"])} (id INTEGER PRIMARY KEY)')
+        elif s.get('op')=='createIndex' and set(s)=={'op','table','column','index'}:
+            ops.append(f'CREATE INDEX {ident(s["index"])} ON {ident(s["table"])} ({ident(s["column"])})')
+        else: raise ValueError('unsupported migration operation')""")
+canvas_patch('tools/module_migrations.py',"            for sql in ops: db.execute(sql)","""            def counts():
+                tables=db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
+                return {name:db.execute('SELECT COUNT(*) FROM '+ident(name)).fetchone()[0] for (name,) in tables}
+            before=counts()
+            for sql in ops: db.execute(sql)
+            after=counts()
+            if any(after.get(k)!=v for k,v in before.items()): raise ValueError('existing row counts changed')""")
+# The UI continues to use the same encrypted pre-migration copy and native
+# migration callback. Schema and row counts are metadata only, never row data.
+canvas_patch('lib/module_migration_page.dart',"String operation='addColumn',type='TEXT',name='',status='';Uint8List? database;bool busy=false;","""String operation='addColumn',type='TEXT',name='',status='',scope='schedule';Uint8List? database;bool busy=false;
+ Map<String,dynamic>? schema;
+ static const scopes={'schedule':'جدولي','records':'سجلي','lists':'قوائمي','questions':'أسئلتي','khattati':'خطتي','library':'المناهج','notifications':'جرس المعلم','schoolTools':'مركز المعلم'};
+ List<Map<String,dynamic>> get tables=>(schema?['tables'] as List? ?? []).map((t)=>Map<String,dynamic>.from(t as Map)).toList();
+ Future<void> inspect(Uint8List data)async{
+   final raw=await const MethodChannel('madrasati/module_migration').invokeMethod<Map>('inspectCopy',{'database':data});
+   if(raw==null||raw['version'] is! int||raw['tables'] is! List)throw const FormatException('تعذر فحص المخطط');
+   if(!mounted)return;
+   final version=raw['version'] as int;
+   setState((){schema=Map<String,dynamic>.from(raw);from.text=version.toString();to.text=(version+1).toString();table.clear();column.clear();newColumn.clear();steps.clear();status='تم فحص المخطط وعدد السجلات؛ اختر الجدول';});
+ }
+ Widget schemaView()=>Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+   const ListTile(leading:Icon(Icons.storage_outlined),title:Text('المخطط الفعلي للنسخة المختارة')),
+   if(schema==null)const Text('اختر قاعدة سليمة لعرض مخططها دون قراءة محتوى السجلات.'),
+   for(final t in tables)ExpansionTile(title:Text(t['name'].toString()),subtitle:Text('${t['rows']} سجل • ${(t['columns'] as List).length} عمود'),children:[
+     OutlinedButton.icon(onPressed:busy?null:()=>setState(()=>table.text=t['name'] as String),icon:const Icon(Icons.check),label:const Text('اختيار الجدول')),
+     for(final raw in t['columns'] as List)ListTile(title:Text(raw['name'].toString()),subtitle:Text('${raw['type']}${raw['pk']!=0?' • مفتاح أساسي':''}${raw['required']==true?' • إلزامي':''}'),onTap:busy?null:()=>setState((){table.text=t['name'] as String;column.text=raw['name'] as String;})),
+   ]),
+ ])));""")
+canvas_patch('lib/module_migration_page.dart',"if(mounted)setState((){database=b;name=f.name;status='تم اختيار نسخة قاعدة البيانات';});","if(mounted){setState((){busy=true;schema=null;database=null;steps.clear();name=f.name;status='فحص المخطط...';});try{await inspect(b);if(mounted)setState(()=>database=b);}finally{if(mounted)setState(()=>busy=false);}}")
+canvas_patch('lib/module_migration_page.dart',"if(!valid.hasMatch(table.text.trim())||!valid.hasMatch(column.text.trim())||operation=='renameColumn'&&!valid.hasMatch(newColumn.text.trim()))","if(!valid.hasMatch(table.text.trim())||operation!='createTable'&&!valid.hasMatch(column.text.trim())||['renameColumn','createIndex'].contains(operation)&&!valid.hasMatch(newColumn.text.trim()))")
+canvas_patch('lib/module_migration_page.dart',"setState(()=>steps.add(operation=='addColumn'?{'op':operation,'table':table.text.trim(),'column':column.text.trim(),'type':type}:{'op':operation,'table':table.text.trim(),'from':column.text.trim(),'to':newColumn.text.trim()}));","""setState(()=>steps.add(switch(operation){
+ 'createTable'=>{'op':operation,'table':table.text.trim()},
+ 'createIndex'=>{'op':operation,'table':table.text.trim(),'column':column.text.trim(),'index':newColumn.text.trim()},
+ 'addColumn'=>{'op':operation,'table':table.text.trim(),'column':column.text.trim(),'type':type},
+ _=>{'op':operation,'table':table.text.trim(),'from':column.text.trim(),'to':newColumn.text.trim()}
+ }));""")
+canvas_patch('lib/module_migration_page.dart',"fileName:'module-db-before.mdsb'","fileName:'${scope}-db-before.mdsb'")
+canvas_patch('lib/module_migration_page.dart',"fileName:'module-db-v$b.sqlite'","fileName:'${scope}-db-v$b.sqlite'")
+canvas_patch('lib/module_migration_page.dart',"OutlinedButton(onPressed:busy?null:pick,child:Text(name.isEmpty?'اختيار قاعدة البيانات':name)),","""DropdownButtonFormField<String>(initialValue:scope,decoration:const InputDecoration(labelText:'القسم صاحب القاعدة'),items:[for(final e in scopes.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:busy?null:(v){if(v!=null)setState((){scope=v;schema=null;database=null;steps.clear();name='';status='';});}),
+ OutlinedButton(onPressed:busy?null:pick,child:Text(name.isEmpty?'اختيار قاعدة البيانات':name)),schemaView(),""")
+canvas_patch('lib/module_migration_page.dart',"DropdownMenuItem(value:'renameColumn',child:Text('إعادة تسمية عمود'))]","DropdownMenuItem(value:'renameColumn',child:Text('إعادة تسمية عمود')),DropdownMenuItem(value:'createTable',child:Text('إنشاء جدول بمعرف أساسي')),DropdownMenuItem(value:'createIndex',child:Text('إنشاء فهرس للبحث'))]")
+canvas_patch('lib/module_migration_page.dart',"TextField(controller:column,decoration:const InputDecoration(labelText:'اسم العمود')),if(operation=='renameColumn')TextField(controller:newColumn,decoration:const InputDecoration(labelText:'اسم العمود الجديد'))else DropdownButton<String>","if(operation!='createTable')TextField(controller:column,decoration:const InputDecoration(labelText:'اسم العمود')),if(['renameColumn','createIndex'].contains(operation))TextField(controller:newColumn,decoration:InputDecoration(labelText:operation=='createIndex'?'اسم الفهرس':'اسم العمود الجديد'))else if(operation=='addColumn')DropdownButton<String>")
+# Both bridges validate that existing row counts are preserved. Test additive
+# operations, including rollback after an invalid index, on actual SQLite.
+canvas_patch('tools/test_module_tools.py',"if __name__=='__main__':unittest.main()",""" def test_additive_schema(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d); db=p/'source.db'
+   with sqlite3.connect(db) as c:
+    c.execute('CREATE TABLE students(id INTEGER PRIMARY KEY, name TEXT)')
+    c.execute("INSERT INTO students VALUES(1,'تلميذ')")
+    c.execute('PRAGMA user_version=1')
+   migrate(db,{'from':1,'to':2,'steps':[{'op':'createTable','table':'attendance'},{'op':'addColumn','table':'attendance','column':'student_id','type':'INTEGER'},{'op':'createIndex','table':'attendance','column':'student_id','index':'attendance_student'}]},p/'before.db')
+   with sqlite3.connect(db) as c:
+    self.assertEqual(c.execute('SELECT name FROM students').fetchone()[0],'تلميذ')
+    self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],2)
+    self.assertEqual(c.execute("SELECT count(*) FROM sqlite_master WHERE name='attendance_student'").fetchone()[0],1)
+   with self.assertRaises(sqlite3.Error):
+    migrate(db,{'from':2,'to':3,'steps':[{'op':'createTable','table':'notes'},{'op':'createIndex','table':'notes','column':'missing','index':'notes_ix'}]},p/'before2.db')
+   with sqlite3.connect(db) as c:
+    self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],2)
+    self.assertEqual(c.execute("SELECT count(*) FROM sqlite_master WHERE name='notes'").fetchone()[0],0)
+if __name__=='__main__':unittest.main()""")
+print('Studio: section-scoped real SQLite schema inspection, additive tables/indexes and row-count validation integrated.')
