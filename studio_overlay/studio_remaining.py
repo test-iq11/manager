@@ -3982,3 +3982,124 @@ canvas_patch('test/native_custom_controls_test.dart'," test('custom native butto
  });
  test('custom native button clone retains ordered actions but has distinct identity',(){""")
 print('Studio: custom controls have validated native-screen placement and cannot navigate to their own location.')
+
+
+# Administrative tools are existing persistent local forms with their real
+# workflow, calculation and print engines, not duplicates of native sections.
+# Only selected page IDs enter the local design; records are never published.
+(root/'lib/teacher_form_links.dart').write_text("""import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'advanced_forms_model.dart';
+import 'advanced_forms_page.dart';
+
+class TeacherFormLinks {
+  static List<String> read(Object? raw){
+    if(raw==null)return [];
+    if(raw is! List||raw.length>20||raw.any((v)=>!AdvancedForms.id(v))||raw.toSet().length!=raw.length)throw const FormatException('روابط الأدوات الإدارية غير صالحة');
+    return raw.cast<String>().toList();
+  }
+  static Future<List<Map<String,dynamic>>> load()async{
+    final raw=await SharedPreferencesAsync().getString(AdvancedForms.key);
+    return AdvancedForms.maps((raw==null?AdvancedForms.empty():AdvancedForms.decode(raw))['pages']);
+  }
+}
+
+class TeacherFormLinkEditor extends StatefulWidget{
+  const TeacherFormLinkEditor({super.key,required this.initial});
+  final Object? initial;
+  @override State<TeacherFormLinkEditor> createState()=>_TeacherFormLinkEditorState();
+}
+class _TeacherFormLinkEditorState extends State<TeacherFormLinkEditor>{
+  late final ids=TeacherFormLinks.read(widget.initial);
+  late Future<List<Map<String,dynamic>>> source=TeacherFormLinks.load();
+  Future<void> create()async{
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const AdvancedFormsPage()));
+    if(mounted)setState(()=>source=TeacherFormLinks.load());
+  }
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('الأدوات الإدارية المرتبطة')),body:FutureBuilder<List<Map<String,dynamic>>>(future:source,builder:(c,s){
+    if(s.hasError)return Center(child:Text('تعذر فتح مساحة العمل: ${s.error}'));
+    if(!s.hasData)return const Center(child:CircularProgressIndicator());
+    final pages=s.data!,byId={for(final p in pages)p['id']:p};
+    return ListView(padding:const EdgeInsets.all(12),children:[
+      const Text('اختر نماذج الإدارة التي تريد فتحها من مركز المعلم. تستخدم النماذج بيانات مساحة العمل المحلية الفعلية وقواعدها وتقاريرها؛ لا تتصل ببيانات مدرسة في تطبيق آخر.'),
+      FilledButton.tonalIcon(onPressed:create,icon:const Icon(Icons.add_box_outlined),label:const Text('إنشاء أو تحرير نموذج فعلي')),
+      const SizedBox(height:12),
+      if(ids.isNotEmpty)...[
+        const Text('الأدوات المختارة — اسحب للترتيب'),
+        ReorderableListView.builder(shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),itemCount:ids.length,onReorder:(a,b)=>setState((){if(b>a)b--;ids.insert(b,ids.removeAt(a));}),itemBuilder:(c,i){
+          final id=ids[i],page=byId[id];
+          return Card(key:ValueKey(id),child:ListTile(leading:const Icon(Icons.assignment_outlined),title:Text(page?['title']?.toString()??'نموذج غير متاح'),subtitle:Text(page==null?'قد يكون حُذف من مساحة العمل':'${(page['fields'] as List).length} حقل • ${(page['rows'] as List).length} سجل'),trailing:IconButton(tooltip:'إزالة الرابط فقط',icon:const Icon(Icons.link_off),onPressed:()=>setState(()=>ids.removeAt(i)))));
+        }),
+      ],
+      for(final page in pages.where((p)=>!ids.contains(p['id'])))Card(child:ListTile(leading:const Icon(Icons.table_chart_outlined),title:Text(page['title'].toString()),subtitle:const Text('ربط النموذج من دون نسخه'),trailing:IconButton(tooltip:'إضافة إلى مركز المعلم',onPressed:ids.length>=20?null:()=>setState(()=>ids.add(page['id'] as String)),icon:const Icon(Icons.add_link)))),
+      if(pages.isEmpty)const Text('أنشئ نموذجاً إدارياً أولاً، ثم أضفه إلى المركز.'),
+      FilledButton.icon(onPressed:()=>Navigator.pop(context,TeacherFormLinks.read(ids)),icon:const Icon(Icons.save),label:const Text('حفظ روابط الأدوات في المسودة')),
+    ]);
+  }));
+}
+class TeacherFormsPanel extends StatefulWidget{
+  const TeacherFormsPanel({super.key,required this.ids});
+  final List<String> ids;
+  @override State<TeacherFormsPanel> createState()=>_TeacherFormsPanelState();
+}
+class _TeacherFormsPanelState extends State<TeacherFormsPanel>{
+  late Future<List<Map<String,dynamic>>> source=TeacherFormLinks.load();
+  @override Widget build(BuildContext context){
+    if(widget.ids.isEmpty)return const SizedBox.shrink();
+    return FutureBuilder<List<Map<String,dynamic>>>(future:source,builder:(c,s){
+      if(s.hasError)return Text('تعذر قراءة تعريفات الأدوات المحلية: ${s.error}');
+      if(!s.hasData)return const LinearProgressIndicator();
+      final pages={for(final p in s.data!)p['id']:p};
+      return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        const ListTile(leading:Icon(Icons.admin_panel_settings_outlined),title:Text('الأدوات الإدارية المحلية'),subtitle:Text('نماذج محفوظة في مساحة عمل الإدارة وليست بيانات تجريبية')),
+        for(var i=0;i<widget.ids.length;i++)if(pages[widget.ids[i]]!=null)
+          Card(color:Color.alphaBlend(const [Color(0xff356bd3),Color(0xff168d73),Color(0xff8056c5),Color(0xffb65e2c)][i%4].withValues(alpha:.10),Theme.of(context).colorScheme.surface),child:ListTile(
+            leading:const Icon(Icons.assignment_outlined),
+            title:Text(pages[widget.ids[i]]!['title'].toString()),
+            subtitle:const Text('السجلات والتحقق والحسابات والطباعة'),
+            trailing:const Icon(Icons.chevron_left),
+            onTap:()async{
+              await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AdvancedFormsPage(initialPageId:widget.ids[i])));
+              if(mounted)setState(()=>source=TeacherFormLinks.load());
+            })),
+      ]);
+    });
+  }
+}
+""",encoding='utf-8')
+# Do not change the actual record save path or the form editor. Deep-link
+# to a selected existing form, and show an explicit missing-page message.
+canvas_patch('lib/advanced_forms_page.dart',"const AdvancedFormsPage({super.key,this.legacy=const {},this.openNative,this.openAction});","const AdvancedFormsPage({super.key,this.legacy=const {},this.openNative,this.openAction,this.initialPageId});\n  final String? initialPageId;")
+canvas_patch('lib/advanced_forms_page.dart',"final last=await prefs.getString('manager_advanced_last_page');selected=pages.any((p)=>p['id']==last)?last:pages.isEmpty?null:pages.first['id'] as String;","final last=widget.initialPageId??await prefs.getString('manager_advanced_last_page');if(widget.initialPageId!=null&&!pages.any((p)=>p['id']==last)){selected=null;message='النموذج المرتبط غير موجود؛ عدّل الرابط في مركز المعلم.';}else{selected=pages.any((p)=>p['id']==last)?last:pages.isEmpty?null:pages.first['id'] as String;}")
+# Avoid a circular dependency between validation, widgets and data by
+# validating the ID list here; the UI helper uses exactly the same bounds.
+canvas_patch('lib/local_functional.dart',"      default:if(map.isNotEmpty)invalid(scope);","""      case 'schoolTools':
+        keys(['formLinks']);
+        final ids=map['formLinks'];
+        if(map.containsKey('formLinks')&&(ids is! List||ids.length>20||ids.any((v)=>v is! String||!RegExp(r'^[a-z][a-z0-9_]{2,79}$').hasMatch(v))||ids.toSet().length!=ids.length))invalid('formLinks');
+        break;
+      default:if(map.isNotEmpty)invalid(scope);""")
+canvas_patch('lib/functional_workbench.dart',"import 'local_functional.dart';","import 'local_functional.dart';\nimport 'teacher_form_links.dart';")
+canvas_patch('lib/functional_workbench.dart',"  Future<void> parameters()async{","""  Future<void> teacherForms()async{
+    final local=LocalFunctional.read('schoolTools',draft[LocalFunctional.key]);
+    final ids=await Navigator.of(context).push<List<String>>(MaterialPageRoute(builder:(_)=>TeacherFormLinkEditor(initial:local['formLinks'])));
+    if(ids!=null&&mounted)setLocal({...local,'formLinks':ids});
+  }
+  Future<void> parameters()async{""")
+canvas_patch('lib/functional_workbench.dart',"      if(scope=='schoolTools')const Text('لا يوجد بعد عقد لتعديل قواعد الحقول والحسابات الأصلية لهذا القسم.","      if(scope=='schoolTools')entry(Icons.admin_panel_settings_outlined,'ربط الأدوات الإدارية المحلية','إنشاء النماذج الحقيقية وربط سجلاتها وحساباتها وتقاريرها بالمركز',teacherForms),\n      if(scope=='schoolTools')const Text('قواعد الأدوات الأصلية الأخرى ما زالت محدودة.")
+canvas_patch('lib/native_preview/native_section.dart',"import '../local_functional.dart';","import '../local_functional.dart';\nimport '../teacher_form_links.dart';")
+canvas_patch('lib/native_preview/native_section.dart',"return TeacherHubPage(design:settings,","return TeacherHubPage(design:settings,extraCards:TeacherFormsPanel(ids:TeacherFormLinks.read(LocalFunctional.read('schoolTools',settings[LocalFunctional.key])['formLinks'])),")
+(root/'test/teacher_form_links_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import '../lib/local_functional.dart';
+import '../lib/teacher_form_links.dart';
+void main(){
+ test('teacher form IDs preserve ordered links and reject malformed or duplicated IDs',(){
+   final ids=['page_one','page_two'];
+   expect(TeacherFormLinks.read(ids),ids);
+   expect(LocalFunctional.read('schoolTools',{'formLinks':ids})['formLinks'],ids);
+   expect(()=>TeacherFormLinks.read(['page_one','page_one']),throwsFormatException);
+   expect(()=>LocalFunctional.read('schoolTools',{'formLinks':['../private']}),throwsFormatException);
+ });
+}
+""",encoding='utf-8')
+print('Studio: teacher center can link existing local administrative forms without copying records or bypassing the original save engine.')
