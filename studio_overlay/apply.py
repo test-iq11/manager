@@ -1522,3 +1522,139 @@ def _print_multiple_pages():
     for path,src in pending.items():path.write_text(src,encoding='utf-8')
     print('Studio: independent multi-page print canvas, history and actual PDF/Word/Excel export with unique page/media identifiers.')
 _print_multiple_pages()
+
+# Delete-event workflow, wired into the actual persistent row deletion
+# paths. It can validate or block deletion, but never silently alter rows.
+def _record_delete_events():
+    pending={}
+    def rep(name,a,b):
+        path=project/name
+        src=pending.get(path,path.read_text(encoding='utf-8'))
+        if src.count(a)!=1:raise SystemExit('Delete-event anchor mismatch: '+name+' '+a[:120])
+        pending[path]=src.replace(a,b,1)
+    p='lib/row_workflow.dart'
+    rep(p,"static const events = {'save':'كل حفظ','create':'إضافة سجل','update':'تعديل سجل'};","static const events = {'save':'كل حفظ','create':'إضافة سجل','update':'تعديل سجل','delete':'قبل حذف سجل'};")
+    rep(p,"      if(s['event']!=null&&!events.containsKey(s['event']))fail('حدث غير مدعوم');","""      if(s['event']!=null&&!events.containsKey(s['event']))fail('حدث غير مدعوم');
+      if(s['event']=='delete'){
+        if(!['notice','block'].contains(a))fail('حدث الحذف يقبل رسالة أو منع الحذف فقط');
+        final alternative=s['otherwise'];
+        if(alternative!=null&&(alternative is! Map||!['notice','block'].contains(alternative['action'])))fail('بديل حدث الحذف يجب أن يكون رسالة أو منعاً');
+      }""")
+    rep(p,"if(!['create','update'].contains(event))fail('حدث غير صالح');","if(!['create','update','delete'].contains(event))fail('حدث غير صالح');")
+    rep(p,"if(trigger!='save'&&trigger!=event){trace.add('$index: تخطي الحدث');continue;}","if(event=='delete'?trigger!='delete':trigger!='save'&&trigger!=event){trace.add('$index: تخطي الحدث');continue;}")
+    p='lib/row_workflow_editor.dart'
+    rep(p,"DropdownMenuItem(value:'update',child:Text('تعديل'))],onChanged:","DropdownMenuItem(value:'update',child:Text('تعديل')),DropdownMenuItem(value:'delete',child:Text('حذف'))],onChanged:")
+    rep(p,"pick('حدث التشغيل',RowWorkflow.events,step['event']??'save',(v)=>step['event']=v),","""pick('حدث التشغيل',RowWorkflow.events,step['event']??'save',(v){
+      step['event']=v;
+      if(v=='delete'){
+        if(!['block','notice'].contains(step['action'])){
+          step['action']='notice';step['message']='راجع السجل قبل الحذف';
+          step.remove('target');step.remove('source');step.remove('value');
+        }
+        final alternative=step['otherwise'];
+        if(alternative is Map&&!['block','notice'].contains(alternative['action']))step.remove('otherwise');
+      }
+    }),
+    if(step['event']=='delete')const Text('قبل حذف السجل: اختبر الشروط ثم اعرض رسالة أو امنع الحذف. لا تنفذ الحسابات على سجل سيحذف.'),""")
+    p='lib/batch_records.dart'
+    rep(p,"  static const numericActions=","""  /// Use one immutable snapshot and reject the entire selection if a
+  /// deletion rule blocks even one row. No data are committed here.
+  static ({Map<String,dynamic> page,List<String> messages}) removeSelected(Map page,Set<String> ids){
+    if(ids.isEmpty)throw const FormatException('حدد سجلاً واحداً على الأقل');
+    final all=AdvancedForms.maps(page['rows']);
+    final chosen=all.where((r)=>ids.contains(r['id'])).toList();
+    if(chosen.length!=ids.length)throw const FormatException('بعض السجلات لم تعد موجودة');
+    final messages=<String>{};
+    for(final row in chosen){
+      try{
+        final outcome=RowWorkflow.run(page,Map<String,dynamic>.from(row['values'] as Map),event:'delete');
+        messages.addAll(outcome.messages);
+      }catch(e){throw FormatException('أُلغي الحذف بالكامل؛ سجل '+row['id'].toString()+': '+e.toString());}
+    }
+    final next=AdvancedForms.copy(page);
+    AdvancedForms.maps(next['rows']).removeWhere((r)=>ids.contains(r['id']));
+    AdvancedForms.validatePage(next);
+    return (page:next,messages:messages.take(30).toList());
+  }
+  static const numericActions=""")
+    rep(p,"  void runQuery() {","""  Future<void> previewRemoval()async{
+    final selected=queryRows;
+    if(selected==null||selected.isEmpty)return;
+    try{
+      final next=BatchRecords.removeSelected(widget.page,selected.map((r)=>r['id'] as String).toSet());
+      if(!mounted)return;
+      final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(
+        title:Text('حذف '+selected.length.toString()+' سجل مطابق؟'),
+        content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          const Text('نجحت قواعد الحذف لكل السجلات المحددة. لن تُحفظ العملية حتى تؤكد، ويستخدم الحفظ النسخة الاحتياطية المشفرة والتحقق من العلاقات.'),
+          for(final message in next.messages)Padding(padding:const EdgeInsets.only(top:8),child:Text(message)),
+        ])),
+        actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('اعتماد الحذف'))]));
+      if(ok==true&&mounted)Navigator.pop(context,next.page);
+    }catch(e){if(mounted)setState(()=>error=e.toString());}
+  }
+  void runQuery() {""")
+    rep(p,"          if(queryRows!.isEmpty)const Text('لا توجد سجلات مطابقة'),","""          if(queryRows!.isEmpty)const Text('لا توجد سجلات مطابقة'),
+          if(queryRows!.isNotEmpty)OutlinedButton.icon(onPressed:previewRemoval,icon:const Icon(Icons.delete_outline),label:const Text('اختبار حذف نتائج الاستعلام')),""")
+    p='lib/advanced_forms_page.dart'
+    path=project/p
+    src=pending.get(path,path.read_text(encoding='utf-8'))
+    start=src.index('  Future<void> remove(Map row)async{')
+    end=src.index('\n  Future<void> export(',start)
+    if end-start>1500:raise SystemExit('Unexpected original delete path')
+    src=src[:start]+"""  Future<void> remove(Map row)async{
+    final p=page;if(p==null||busy||failed)return;
+    final baseline=jsonEncode(doc);
+    try{
+      final result=BatchRecords.removeSelected(p,{row['id'] as String});
+      if(!mounted)return;
+      final yes=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(
+        title:const Text('حذف سجل مساحة العمل؟'),
+        content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          const Text('نجحت قواعد الحذف الخاصة بالسجل. ستنشأ نسخة محلية مشفرة قبل اعتماد الحذف.'),
+          for(final message in result.messages)Padding(padding:const EdgeInsets.only(top:8),child:Text(message)),
+        ])),
+        actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('حذف'))]));
+      if(yes!=true||!mounted)return;
+      if(busy||jsonEncode(doc)!=baseline){notice('تغيرت مساحة العمل؛ أعد اختبار الحذف');return;}
+      final next=AdvancedForms.copy(doc),pages=AdvancedForms.maps(next['pages']);
+      final index=pages.indexWhere((e)=>e['id']==p['id']);
+      if(index<0)throw const FormatException('الصفحة الأصلية غير موجودة');
+      pages[index]=result.page;
+      await save(next,backup:true);
+    }catch(e){if(mounted)notice(e);}
+  }"""+src[end:]
+    pending[path]=src
+    p='test/studio_workflow_events_test.dart'
+    rep(p,"void main(){","""void main(){
+  test('delete event blocks a selection atomically and never runs save arithmetic',(){
+    final p=sample()..['rows']=[
+      {'id':'row_one','values':{'score':80,'weight':2}},
+      {'id':'row_two','values':{'score':40,'weight':3}},
+    ]..[RowWorkflow.key]=[
+      action('multiply',{'target':'score','source':'weight'}),
+      action('block',{'event':'delete','message':'سجل معتمد','conditions':[{'field':'score','op':'ge','value':'50'}]}),
+      action('notice',{'event':'delete','message':'تحقق من حذف السجل'}),
+    ];
+    final original=AdvancedForms.copy(p);
+    expect(()=>BatchRecords.removeSelected(p,{'row_one','row_two'}),throwsFormatException);
+    expect(p,original);
+    final deleted=BatchRecords.removeSelected(p,{'row_two'});
+    expect(AdvancedForms.maps(deleted.page['rows']).single['id'],'row_one');
+    expect(deleted.page['rows'][0]['values']['score'],80);
+    expect(deleted.messages,['تحقق من حذف السجل']);
+    expect(p,original);
+    expect(RowWorkflow.run(p,{'score':40,'weight':3},event:'delete').values['score'],40);
+    expect(RowWorkflow.run(p,{'score':80,'weight':2},event:'update').values['score'],160);
+    expect(()=>BatchRecords.removeSelected(p,{'unknown'}),throwsFormatException);
+  });
+  test('delete actions cannot mutate rows directly or through an alternative',(){
+    final p=sample()..[RowWorkflow.key]=[action('set',{'event':'delete','target':'score','value':'0'})];
+    expect(()=>AdvancedForms.validatePage(p),throwsFormatException);
+    p[RowWorkflow.key]=[action('notice',{'event':'delete','message':'حذف','conditions':[{'field':'score','op':'eq','value':'1'}],'otherwise':action('set',{'target':'score','value':'0'})})];
+    expect(()=>AdvancedForms.validatePage(p),throwsFormatException);
+  });
+""")
+    for path,src in pending.items():path.write_text(src,encoding='utf-8')
+    print('Studio: real individual and atomic bulk deletion events with workflow rules, explicit confirmation and encrypted pre-change backups.')
+_record_delete_events()
