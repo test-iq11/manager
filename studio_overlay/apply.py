@@ -1370,3 +1370,155 @@ void main(){
     output.write_text(json.dumps({'texts':sum(r['text'] for r in report),'icons':sum(r['icon'] for r in report),'files':report,'limits':['Literal source labels/icons only; runtime record text not changed']},ensure_ascii=False,indent=2),encoding='utf-8')
     print('Studio static native texts and icons:',len(sites),'additional independently editable source sites.')
 _native_text_and_icons()
+
+# Multi-page free layout: an actual shared document contract with independent
+# pages, history and real page breaks in PDF, Word and Excel.
+def _print_multiple_pages():
+    pending={}
+    def rep(name,a,b):
+        path=project/name
+        src=pending.get(path,path.read_text(encoding='utf-8'))
+        if src.count(a)!=1:raise SystemExit('Multi-page print anchor mismatch: '+name+' '+a[:120])
+        pending[path]=src.replace(a,b,1)
+    p='lib/print_template.dart'
+    rep(p,"'canvasHeight':120,'canvas':<dynamic>[],'canvasRepeat':false,","'canvasHeight':120,'canvas':<dynamic>[],'canvasPages':<dynamic>[],'canvasRepeat':false,")
+    rep(p,"    for(final raw in blocks){","""    final extra=t['canvasPages'];
+    if(extra is! List||extra.length>7||(extra.isNotEmpty&&t['canvasFullPage']!=true))throw const FormatException('صفحات التصميم الإضافية تتطلب وضع الصفحة الكاملة؛ الحد ثماني صفحات');
+    for(final page in extra){if(page is! List||page.length>32)throw const FormatException('صفحة تصميم غير صالحة');}
+    for(final raw in [...blocks,for(final page in extra)...(page as List)]){""")
+    p='lib/print_template_page.dart'
+    rep(p,"  List<Map> get blocks=>(t['canvas'] as List).cast<Map>();","""  int activeCanvasPage=0;
+  List<dynamic> get extraCanvasPages=>(t['canvasPages']??=<dynamic>[]) as List;
+  int get canvasPageCount=>1+extraCanvasPages.length;
+  List<Map> get blocks=>(activeCanvasPage==0?t['canvas'] as List:extraCanvasPages[activeCanvasPage-1] as List).cast<Map>();
+  void chooseCanvasPage(int index){
+    if(gestureStart!=null||index<0||index>=canvasPageCount)return;
+    setState((){activeCanvasPage=index;selected=-1;});
+  }
+  void addCanvasPage({bool duplicate=false}){
+    if(gestureStart!=null||canvasPageCount>=8)return;
+    _edit((){
+      final content=duplicate?AdvancedForms.copy({'items':blocks})['items'] as List:<dynamic>[];
+      t['canvasFullPage']=true;
+      extraCanvasPages.add(content);
+      activeCanvasPage=canvasPageCount-1;selected=-1;
+    });
+  }
+  Future<void> removeCanvasPage()async{
+    if(gestureStart!=null||canvasPageCount<=1)return;
+    final index=activeCanvasPage;
+    final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(
+      title:const Text('حذف صفحة التصميم؟'),
+      content:const Text('تُحذف عناصر هذه الصفحة فقط. لا تُحذف بيانات السجلات أو ملفاتها. يمكن التراجع عن الحذف.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('حذف الصفحة'))]));
+    if(ok!=true||!mounted||index!=activeCanvasPage||gestureStart!=null)return;
+    _edit((){
+      if(index==0){t['canvas']=extraCanvasPages.removeAt(0);}else{extraCanvasPages.removeAt(index-1);}
+      activeCanvasPage=index.clamp(0,canvasPageCount-1).toInt();selected=-1;
+    });
+  }
+  void moveCanvasPage(int delta){
+    final from=activeCanvasPage,to=from+delta;
+    if(gestureStart!=null||to<0||to>=canvasPageCount)return;
+    _edit((){
+      final all=<dynamic>[t['canvas'],...extraCanvasPages];
+      final item=all.removeAt(from);all.insert(to,item);
+      t['canvas']=all.first;t['canvasPages']=all.skip(1).toList();
+      activeCanvasPage=to;selected=-1;
+    });
+  }
+  Widget pageSelector()=>Card(child:Padding(padding:const EdgeInsets.all(8),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text('صفحات التصميم • '+canvasPageCount.toString(),style:Theme.of(context).textTheme.titleSmall),
+    Wrap(spacing:5,runSpacing:5,children:[for(var i=0;i<canvasPageCount;i++)ChoiceChip(label:Text('صفحة '+(i+1).toString()),selected:activeCanvasPage==i,onSelected:(_)=>chooseCanvasPage(i))]),
+    Wrap(spacing:5,runSpacing:5,children:[
+      OutlinedButton.icon(onPressed:canvasPageCount<8?()=>addCanvasPage():null,icon:const Icon(Icons.note_add_outlined),label:const Text('صفحة جديدة')),
+      OutlinedButton.icon(onPressed:canvasPageCount<8?()=>addCanvasPage(duplicate:true):null,icon:const Icon(Icons.copy_outlined),label:const Text('نسخ الصفحة')),
+      IconButton(tooltip:'تقديم الصفحة',onPressed:activeCanvasPage>0?()=>moveCanvasPage(-1):null,icon:const Icon(Icons.arrow_upward)),
+      IconButton(tooltip:'تأخير الصفحة',onPressed:activeCanvasPage+1<canvasPageCount?()=>moveCanvasPage(1):null,icon:const Icon(Icons.arrow_downward)),
+      IconButton(tooltip:'حذف الصفحة الحالية',onPressed:canvasPageCount>1?removeCanvasPage:null,icon:const Icon(Icons.delete_outline)),
+    ]),
+    const Text('تُصدّر جميع الصفحات بالترتيب الحالي قبل جدول التقرير، مع فاصل صفحة لكل تصميم. الحد الأقصى ثماني صفحات.'),
+  ])));""")
+    rep(p,"  final canvasUndo=<List<dynamic>>[],canvasRedo=<List<dynamic>>[];","  final canvasUndo=<Map<String,dynamic>>[],canvasRedo=<Map<String,dynamic>>[];")
+    rep(p,"  List<dynamic> canvasSnapshot()=>AdvancedForms.copy({'items':t['canvas']??[]})['items'] as List;","  Map<String,dynamic> canvasSnapshot()=>AdvancedForms.copy({'canvas':t['canvas']??[],'canvasPages':t['canvasPages']??[],'canvasFullPage':t['canvasFullPage']==true});")
+    rep(p,"    setState((){t['canvas']=next;selected=-1;});","    setState((){t.addAll(next);activeCanvasPage=activeCanvasPage.clamp(0,canvasPageCount-1).toInt();selected=-1;});")
+    rep(p,"      flag('canvasFullPage','تصميم صفحة مستقلة كاملة قبل التقرير'),","""      SwitchListTile(title:const Text('تصميم صفحات كاملة قبل التقرير'),value:t['canvasFullPage']==true,onChanged:extraCanvasPages.isNotEmpty?null:(v)=>_edit((){t['canvasFullPage']=v;activeCanvasPage=0;selected=-1;})),
+      if(t['canvasFullPage']==true)pageSelector(),
+      if(extraCanvasPages.isNotEmpty)const Text('لحذف وضع الصفحات الكاملة، احذف الصفحات الإضافية أولاً.'),""")
+    rep(p,"      if(t['canvasFullPage']==true)const Text('تسبق مساحة التصميم التقرير الأصلي. PDF وWord يستخدمان صفحة مستقلة، وExcel يضيف فاصل طباعة بعد مساحة التصميم.'),","      if(t['canvasFullPage']==true)const Text('تسبق جميع صفحات التصميم التقرير الأصلي. PDF وWord يستخدمان صفحات مستقلة، وExcel يضيف فاصلاً بعد كل صفحة.'),")
+    rep(p,"t=AdvancedForms.copy(PrintTemplate.defaults);selected=-1;revision++;","t=AdvancedForms.copy(PrintTemplate.defaults);activeCanvasPage=0;selected=-1;revision++;")
+    p='lib/advanced_forms_export.dart'
+    rep(p,"    final canvasFullPage=t['canvasFullPage']==true&&blocks.isNotEmpty;","""    final designPages=<List<Map>>[blocks,for(final raw in (t['canvasPages'] as List? ?? []))(raw as List).cast<Map>()];
+    final canvasFullPage=t['canvasFullPage']==true&&(blocks.isNotEmpty||designPages.length>1);""")
+    rep(p,"    pw.Widget canvas()=>pw.Container(width:usable,height:canvasHeight,child:pw.Stack(children:[for(final b in blocks)canvasBlock(b)]));","    pw.Widget canvas([List<Map>? page])=>pw.Container(width:usable,height:canvasHeight,child:pw.Stack(children:[for(final b in (page??blocks))canvasBlock(b)]));")
+    rep(p,"    if(canvasFullPage)doc.addPage(pw.Page(pageFormat:pageFormat,margin:pw.EdgeInsets.all(n('margin')),textDirection:pw.TextDirection.rtl,theme:pw.ThemeData.withFont(base:font),build:(_)=>canvas()));","    if(canvasFullPage)for(final page in designPages){doc.addPage(pw.Page(pageFormat:pageFormat,margin:pw.EdgeInsets.all(n('margin')),textDirection:pw.TextDirection.rtl,theme:pw.ThemeData.withFont(base:font),build:(_)=>canvas(page)));}")
+    rep(p,"""    String wordCanvas(){
+      final blocks=(t['canvas'] as List).cast<Map>();
+      if(blocks.isEmpty)return '';
+      final full=t['canvasFullPage']==true;""","""    String wordCanvas(List<Map> blocks,int pageIndex){
+      final full=t['canvasFullPage']==true;
+      if(blocks.isEmpty&&!full)return '';""")
+    rep(p,"        final b=blocks[i],id=1000+i;","        final b=blocks[i],id=1000+pageIndex*32+i;")
+    rep(p,"    final body=StringBuffer();body.write(wordCanvas());if(t['canvasFullPage']==true&&(t['canvas'] as List).isNotEmpty)body.write('<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>');body.write(para","""    final body=StringBuffer();
+    final designPages=<List<Map>>[(t['canvas'] as List).cast<Map>(),for(final raw in (t['canvasPages'] as List? ?? []))(raw as List).cast<Map>()];
+    if(t['canvasFullPage']==true){
+      if(designPages.first.isNotEmpty||designPages.length>1){
+        for(var i=0;i<designPages.length;i++){
+          body.write(wordCanvas(designPages[i],i));
+          body.write('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+        }
+      }
+    }else{body.write(wordCanvas(designPages.first,0));}
+    body.write(para""")
+    rep(p,"    final full=t['canvasFullPage']==true&&blocks.isNotEmpty;","""    final designPages=<List<Map>>[blocks,for(final raw in (t['canvasPages'] as List? ?? []))(raw as List).cast<Map>()];
+    final full=t['canvasFullPage']==true&&(blocks.isNotEmpty||designPages.length>1);""")
+    rep(p,"    final reserve=blocks.isEmpty?0:full?(canvasHeight/280).ceil():1;","""    final reservePerPage=full?(canvasHeight/280).ceil():blocks.isEmpty?0:1;
+    final reserve=reservePerPage*designPages.length;""")
+    rep(p,"i<reserve?canvasHeight/reserve:","i<reserve?canvasHeight/reservePerPage:")
+    rep(p,"    for(final b in blocks){\n      if(b['kind']=='table'){","""    for(var pageIndex=0;pageIndex<designPages.length;pageIndex++){
+      for(final original in designPages[pageIndex]){
+      final b={...original,'_canvasPage':pageIndex};
+      if(b['kind']=='table'){""")
+    rep(p,"      }else{expanded.add(b);}\n    }\n    for(var i=0;i<expanded.length;i++){","      }else{expanded.add(b);}\n      }\n    }\n    for(var i=0;i<expanded.length;i++){")
+    rep(p,"      final x=(sheetWidth*part('x')*12700).round(),y=(canvasHeight*part('y')*12700).round();","""      final x=(sheetWidth*part('x')*12700).round();
+      final localY=canvasHeight*part('y');
+      final rowHeight=canvasHeight/reservePerPage;
+      final rowInPage=(localY/rowHeight).floor().clamp(0,reservePerPage-1).toInt();
+      final anchorRow=(b['_canvasPage'] as int)*reservePerPage+rowInPage;
+      final y=((localY-rowInPage*rowHeight)*12700).round();""")
+    rep(p,"<xdr:row>0</xdr:row><xdr:rowOff>$y</xdr:rowOff>","<xdr:row>$anchorRow</xdr:row><xdr:rowOff>$y</xdr:rowOff>")
+    rep(p,"<rowBreaks count=\"1\" manualBreakCount=\"1\"><brk id=\"$reserve\" min=\"0\" max=\"16383\" man=\"1\"/></rowBreaks>","<rowBreaks count=\"${designPages.length}\" manualBreakCount=\"${designPages.length}\">${[for(var page=1;page<=designPages.length;page++) '<brk id=\"${page*reservePerPage}\" min=\"0\" max=\"16383\" man=\"1\"/>'].join()}</rowBreaks>")
+    p='test/media_and_direct_actions_test.dart'
+    rep(p," test('old profiles do not embed images silently'",""" test('three independent print design pages produce actual Word/Excel page breaks and distinct picture relationships',()async{
+   final p=AdvancedForms.copy(mediaPage()),t=p['printTemplate'] as Map;
+   final picture={'kind':'image','x':5,'y':5,'w':40,'h':30,'rowId':'row_001','fieldId':'photo'};
+   t['canvasFullPage']=true;
+   t['canvas']=[picture];
+   t['canvasPages']=[[{...picture,'x':50}], [{'kind':'text','x':10,'y':10,'w':80,'h':30,'text':'صفحة ثالثة'}]];
+   AdvancedForms.validatePage(p);
+   final restored=AdvancedForms.decode(AdvancedForms.encode({'schema':1,'pages':[p]}));
+   expect(restored['pages'][0]['printTemplate']['canvasPages'],t['canvasPages']);
+   final word=ZipDecoder().decodeBytes(AdvancedFormsExport.word(p));
+   final excel=ZipDecoder().decodeBytes(AdvancedFormsExport.excel(p));
+   for(final a in [word,excel]){
+     for(final f in a.files.where((f)=>f.name.endsWith('.xml')||f.name.endsWith('.rels'))){XmlDocument.parse(utf8.decode(f.content as List<int>));}
+   }
+   final doc=XmlDocument.parse(utf8.decode(word.files.firstWhere((f)=>f.name=='word/document.xml').content as List<int>));
+   expect(doc.descendants.whereType<XmlElement>().where((e)=>e.name.local=='br'&&e.getAttribute('w:type')=='page').length,3);
+   expect(doc.innerText,contains('صفحة ثالثة'));
+   expect(word.files.any((f)=>f.name=='word/media/canvas1000.png'),true);
+   expect(word.files.any((f)=>f.name=='word/media/canvas1032.png'),true);
+   final sheet=XmlDocument.parse(utf8.decode(excel.files.firstWhere((f)=>f.name=='xl/worksheets/sheet1.xml').content as List<int>));
+   final breaks=sheet.descendants.whereType<XmlElement>().where((e)=>e.name.local=='brk').map((e)=>int.parse(e.getAttribute('id')!)).toList();
+   expect(breaks,hasLength(3));expect(breaks[1],breaks[0]*2);expect(breaks[2],breaks[0]*3);
+   final drawing=XmlDocument.parse(utf8.decode(excel.files.firstWhere((f)=>f.name=='xl/drawings/drawing1.xml').content as List<int>));
+   expect(drawing.descendants.whereType<XmlElement>().where((e)=>e.name.local=='oneCellAnchor').length,greaterThanOrEqualTo(3));
+   expect(drawing.innerText,contains('صفحة ثالثة'));
+   final pdf=await AdvancedFormsExport.pdf(p);expect(ascii.decode(pdf.take(4).toList()),'%PDF');
+   t['canvasFullPage']=false;expect(()=>AdvancedForms.validatePage(p),throwsFormatException);
+   t['canvasFullPage']=true;t['canvasPages']=List.generate(8,(_)=>[]);expect(()=>AdvancedForms.validatePage(p),throwsFormatException);
+ });
+ test('old profiles do not embed images silently'""")
+    for path,src in pending.items():path.write_text(src,encoding='utf-8')
+    print('Studio: independent multi-page print canvas, history and actual PDF/Word/Excel export with unique page/media identifiers.')
+_print_multiple_pages()
