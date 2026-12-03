@@ -1991,3 +1991,93 @@ def _independent_question_screens():
 
 
 _independent_question_screens()
+
+
+def _section_card_geometry():
+    shutil.copyfile(overlay / 'lib/card_geometry.dart', project / 'lib/card_geometry.dart')
+    def edit(name, changes):
+        path = project / 'lib' / name
+        src = path.read_text()
+        for old, new in changes:
+            if src.count(old) != 1:
+                raise SystemExit(f'Unexpected geometry anchor in {name}: {old}')
+            src = src.replace(old, new)
+        path.write_text("import 'card_geometry.dart';\n" + src)
+    edit('design_contract.dart', [("      final drawerOrder=row['drawerOrder'];",
+        "      CardGeometry.validate(row['geometry']);\n      final drawerOrder=row['drawerOrder'];")])
+    edit('studio.dart', [
+      ("  Widget appearance()=>Column", """  Widget geometryControls() {
+    final geometry = Map<String,dynamic>.from(item['geometry'] as Map? ?? {});
+    void update(String key, Object value) => setState(() {
+      item['geometry'] = {'type':'rectangle', ...geometry, key:value};
+    });
+    Widget slider(String key, String label, double min, double max, double fallback) {
+      final value = (geometry[key] as num? ?? fallback).toDouble();
+      return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('$label • ${value.round()}'),
+        Slider(value:value,min:min,max:max,divisions:(max-min).round(),
+          onChanged:(n)=>update(key,n.round())),
+      ]);
+    }
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Wrap(spacing:8,children:[
+        ChoiceChip(label:const Text('تلقائي'),selected:geometry.isEmpty,
+          onSelected:(_)=>setState(()=>item.remove('geometry'))),
+        for(final e in CardGeometry.labels.entries)
+          ChoiceChip(label:Text(e.value),selected:geometry['type']==e.key,
+            onSelected:(_)=>update('type',e.key)),
+      ]),
+      if(geometry.isNotEmpty)...[
+        slider('width','العرض',96,600,180),
+        if(!['circle','square'].contains(geometry['type']))slider('height','الارتفاع',80,400,112),
+        if(geometry['type']=='custom')
+          for(final e in {'topStart':'أعلى البداية','topEnd':'أعلى النهاية','bottomStart':'أسفل البداية','bottomEnd':'أسفل النهاية'}.entries)
+            slider(e.key,'استدارة ${e.value}',0,100,16),
+      ],
+    ]);
+  }
+  Widget appearance()=>Column"""),
+      ("    const SizedBox(height:16),TextField(controller:hex", "    geometryControls(),\n    const SizedBox(height:16),TextField(controller:hex"),
+      ("      Center(child:ConstrainedBox(constraints:BoxConstraints(maxWidth:square?170:440)", "      Center(child:CardGeometry.wrap(item,ConstrainedBox(constraints:BoxConstraints(maxWidth:square?170:440)"),
+      ("Expanded(child:text)])))),\n      const SizedBox(height:8),Text(previewLabel", "Expanded(child:text)]))))),\n      const SizedBox(height:8),Text(previewLabel"),
+    ])
+    edit('section_preview.dart', [
+      ("if(style.isNotEmpty)return SizedBox(width:w,child:PreviewStyledCard", "if(style.isNotEmpty)return CardGeometry.wrap(c,SizedBox(width:w,child:PreviewStyledCard"),
+      ("onLongPress:widget.allowEditing?()=>editCard(c):null));\n        final color=", "onLongPress:widget.allowEditing?()=>editCard(c):null)));\n        final color="),
+      ("        return SizedBox(width:['hero','list'].contains(shape)?w:(w-8*(actual-1))/actual,", "        return CardGeometry.wrap(c,SizedBox(width:c['geometry'] is Map?null:['hero','list'].contains(shape)?w:(w-8*(actual-1))/actual,"),
+      ("Expanded(child:text)])))));", "Expanded(child:text)]))))));"),
+    ])
+
+
+_section_card_geometry()
+
+def _native_card_geometry():
+    package = project / 'preview_modules/card_settings/lib'
+    geometry = project / 'lib/card_geometry.dart'
+    (package / 'card_geometry.dart').write_text(geometry.read_text())
+    geometry.write_text("export 'package:madrasati_cards/card_geometry.dart';\n")
+    path = package / 'native_element.dart'
+    src = "import 'card_geometry.dart';\n" + path.read_text()
+    def change(old, new):
+        nonlocal src
+        if src.count(old)!=1:
+            raise SystemExit('Unexpected native geometry anchor: '+old)
+        src=src.replace(old,new)
+    change("}else if(entry.key=='radius'||entry.key=='font'){", """}else if(entry.key=='geometry'){
+        CardGeometry.validate(value);
+      }else if(entry.key=='radius'||entry.key=='font'){""")
+    ui=(project/'lib/studio.dart').read_text().split('  Widget geometryControls() {',1)[1].split('  Widget appearance()=>',1)[0]
+    ui=ui.replace("item['geometry']", "draft['geometry']").replace("item.remove('geometry')","draft.remove('geometry')").replace('setState(', 'updateDialog(').replace('void update(', 'void updateGeometry(').replace('=>update(', '=>updateGeometry(')
+    anchor='      Widget group(String label,IconData icon,Color accent,List<Widget> children)'
+    change(anchor, '      final updateDialog=update;\n      Widget geometryControls() {'+ui+anchor)
+    change("group('الأبعاد والشكل',Icons.aspect_ratio,const Color(0xff168d73),[number", "group('الأبعاد والشكل',Icons.aspect_ratio,const Color(0xff168d73),[if(id.contains('/card/'))geometryControls(),number")
+    change("return Visibility(visible:screen||style['hidden']!=true||controller.editing,", "return CardGeometry.wrap(style,Visibility(visible:screen||style['hidden']!=true||controller.editing,")
+    change("    ])));\n  }\n}", "    ]))));\n  }\n}")
+    path.write_text(src)
+    path=project/'lib/appearance_design.dart'
+    src=path.read_text().replace("||value.keys.any(NativeLiteralStyle.keys.contains)", "||value.containsKey('geometry')||value.keys.any(NativeLiteralStyle.keys.contains)").replace("final visual=clone(value)..remove('destination')","CardGeometry.validate(value['geometry']);final visual=clone(value)..remove('geometry')..remove('destination')")
+    path.write_text("import 'card_geometry.dart';\n"+src)
+
+_native_card_geometry()
+
+shutil.copyfile(overlay / "test/card_geometry_test.dart", project / "test/card_geometry_test.dart")
