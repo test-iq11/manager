@@ -94,16 +94,18 @@ rep(p,"  static Map<String, Map> fields(Map page) => RowWorkflow.fields(page);",
       return value is String&&value.trim().isNotEmpty?value:null;
     }
     for(final row in AdvancedForms.maps(target['rows'])){
-      final k=key((row['values'] as Map)[right]);
+      final values=row['values'] as Map;
+      final k=AdvancedForms.visible(b,values,AdvancedForms.maps(target['fields']))?key(values[right]):null;
       if(k!=null)index.putIfAbsent(k,()=>[]).add(row);
     }
     final result=<Map<String,dynamic>>[];
     for(final row in AdvancedForms.maps(source['rows'])){
-      final k=key((row['values'] as Map)[left]);
+      final values=row['values'] as Map;
+      final k=AdvancedForms.visible(a,values,AdvancedForms.maps(source['fields']))?key(values[left]):null;
       final hits=k==null?null:index[k];
       result.add({'sourceId':row['id'],'key':k,'status':hits==null?'missing':hits.length==1?'matched':'ambiguous',
         if(hits?.length==1)'targetId':hits!.single['id'],
-        if(hits?.length==1)'values':{for(final f in fields(target).keys)f:(hits!.single['values'] as Map)[f]}});
+        if(hits?.length==1)'values':{for(final f in fields(target).entries)if(AdvancedForms.visible(f.value,hits!.single['values'] as Map,AdvancedForms.maps(target['fields'])))f.key:AdvancedForms.value(f.value,hits.single['values'] as Map,AdvancedForms.maps(target['fields']))}});
     }
     return result;
   }""")
@@ -210,6 +212,7 @@ rep(p,"  static List<Map<String, dynamic>> matching(","""  static Map<String,dyn
     final next=AdvancedForms.copy(source);
     for(final row in AdvancedForms.maps(next['rows'])){
       final values=Map<String,dynamic>.from(row['values'] as Map);
+      if(!AdvancedForms.visible(local,values,AdvancedForms.maps(source['fields'])))throw const FormatException('الحقل المستهدف مخفي؛ أُلغي النقل');
       values[destination]=lookup[row['id']]![remote];
       final applied=RowWorkflow.run(source,values,event:'update');
       AdvancedForms.validateRow(source,applied.values);
@@ -2176,3 +2179,193 @@ canvas_patch('test/live_design_contract_test.dart',"  test('external draft histo
   });
   test('external draft history restores native element styles without extra writes',(){""")
 print('Studio: original element controls now offer custom colors, grouped effects, gradient/shadow and visual-only copy/paste.')
+
+
+# Persistent, deterministic linked numeric fields. Recalculate only on
+# explicit local save, in a complete draft transaction. Never transfer
+# private/hidden data or modify a relation key, and reject dependency cycles.
+canvas_patch('lib/advanced_forms_model.dart',"!['id','name','target','left','right'].contains(k)","!['id','name','target','left','right','calculation'].contains(k)")
+canvas_patch('lib/advanced_forms_model.dart',"    PrintTemplate.read(p);","""    for(final relation in maps(relations)){
+      final c=relation['calculation'];
+      if(c==null)continue;
+      if(c is! Map||c.length!=4||!const {'destination','remote','op','constant'}.containsAll(c.keys)||
+         !id(c['remote'])||!id(c['destination'])||c['destination']==relation['left']||
+         byId[c['destination']]?['type']!='number'||byId[c['destination']]?['hidden']==true||
+         !['copy','add','subtract','multiply','divide','percent'].contains(c['op'])||
+         c['constant'] is! num||!(c['constant'] as num).isFinite||
+         (c['constant'] as num).abs()>1000000000||(c['op']=='divide'&&c['constant']==0))
+        throw const FormatException('تعريف حساب مرتبط غير صالح');
+    }
+    PrintTemplate.read(p);""")
+canvas_patch('lib/advanced_forms_model.dart',"    return d;\n  }\n  static String encode","    relationOrder(d);\n    return d;\n  }\n  static String encode")
+canvas_patch('lib/advanced_forms_model.dart',"  static String encode(Map d){","""  /// Returns a dependency-first order. Only pages with enabled calculations
+  /// create graph edges; ordinary read-only relationships may be reciprocal.
+  static List<Map<String,dynamic>> relationOrder(Map d){
+    final pages=maps(d['pages']),byPage={for(final p in pages)p['id']:p};
+    final protected=<Object?,Set<Object?>>{},written=<Object?,Set<Object?>>{};
+    final deps=<Object?,Set<Object?>>{for(final p in pages)p['id']:<Object?>{}};
+    for(final p in pages){
+      final local=p['id'];
+      for(final r in maps(p['relations']??[])){
+        final target=r['target'];
+        (protected[local]??=<Object?>{}).add(r['left']);
+        (protected[target]??=<Object?>{}).add(r['right']);
+        final c=r['calculation'];
+        if(c==null)continue;
+        final remote=byPage[target];
+        if(remote==null)throw const FormatException('الجدول المرتبط مفقود');
+        final fields=maps(remote['fields']).where((f)=>f['id']==c['remote']).toList();
+        if(fields.length!=1||fields.single['type']!='number'||fields.single['hidden']==true)throw const FormatException('قيمة العلاقة يجب أن تكون حقلاً رقمياً ظاهراً');
+        if(!(written[local]??=<Object?>{}).add(c['destination']))throw const FormatException('أكثر من حساب مرتبط يكتب الحقل نفسه');
+        deps[local]!.add(target);
+      }
+    }
+    for(final entry in written.entries){
+      if(entry.value.any((v)=>protected[entry.key]?.contains(v)==true))throw const FormatException('لا يجوز تغيير مفتاح علاقة بحساب تلقائي');
+    }
+    final order=<Map<String,dynamic>>[],active=<Object?>{},done=<Object?>{};
+    void visit(Object? id){
+      if(done.contains(id))return;
+      if(!active.add(id))throw const FormatException('تبعية حسابية دائرية بين الجداول');
+      for(final other in deps[id]??const <Object?>{}){visit(other);}
+      active.remove(id);done.add(id);order.add(byPage[id]!);
+    }
+    for(final p in pages){visit(p['id']);}
+    return order;
+  }
+  static bool hasAutomaticRelations(Map d)=>maps(d['pages']).any((p)=>maps(p['relations']??[]).any((r)=>r['calculation']!=null));
+  static Map<String,dynamic> recalculateRelations(Map input){
+    final d=decode(jsonEncode(input));
+    final pages=maps(d['pages']),byPage={for(final p in pages)p['id']:p};
+    for(final p in relationOrder(d)){
+      final fs=maps(p['fields']),local={for(final f in fs)f['id']:f};
+      final changed=<Map<String,dynamic>>[];
+      for(final relation in maps(p['relations']??[])){
+        final c=relation['calculation'];
+        if(c==null)continue;
+        final remote=byPage[relation['target']]!,rfs=maps(remote['fields']),rfields={for(final f in rfs)f['id']:f};
+        final left=local[relation['left']]!,right=rfields[relation['right']]!,dest=local[c['destination']]!,source=rfields[c['remote']]!;
+        if(left['hidden']==true||right['hidden']==true)throw const FormatException('مفتاح علاقة مخفي');
+        final index=<Object,List<Map<String,dynamic>>>{};
+        Object? key(Object? v)=>v is num&&v.isFinite?v:v is String&&v.trim().isNotEmpty?v:null;
+        for(final row in maps(remote['rows'])){
+          final values=row['values'] as Map,k=visible(right,values,rfs)?key(value(right,values,rfs)):null;
+          if(k!=null)index.putIfAbsent(k,()=>[]).add(row);
+        }
+        for(final row in maps(p['rows'])){
+          final values=row['values'] as Map,k=visible(left,values,fs)?key(value(left,values,fs)):null;
+          final matched=k==null?null:index[k];
+          if(matched==null||matched.length!=1)throw FormatException('تعذر الحساب المرتبط: ${p['title']} / ${relation['name']} / ${row['id']}');
+          final remoteValues=matched.single['values'] as Map;
+          if(!visible(source,remoteValues,rfs)||!visible(dest,values,fs))throw const FormatException('لا يمكن نقل قيمة مخفية');
+          final x=value(source,remoteValues,rfs),factor=c['constant'] as num;
+          if(x is! num||!x.isFinite)throw const FormatException('القيمة المرتبطة فارغة أو غير رقمية');
+          final n=switch(c['op']){'copy'=>x,'add'=>x+factor,'subtract'=>x-factor,'multiply'=>x*factor,'divide'=>x/factor,'percent'=>x*factor/100,_=>throw const FormatException('عملية غير صالحة')};
+          if(!n.isFinite)throw const FormatException('نتيجة الحساب المرتبط غير صالحة');
+          if(values[dest['id']]!=n){values[dest['id']]=n;changed.add(row);}
+        }
+      }
+      for(final row in changed.toSet()){validateRow(p,row['values'] as Map);}
+    }
+    decode(jsonEncode(d));
+    return d;
+  }
+  static String encode(Map d){""")
+# A save with derived fields is a single atomic transaction. Keep the
+# original stored draft if any relationship/validation fails.
+canvas_patch('lib/advanced_forms_page.dart',"final raw=await compute(AdvancedForms.encode,next);if(backup)await LocalBackupHistory.create(prefs);","final automatic=AdvancedForms.hasAutomaticRelations(next);if(automatic)next=await compute(AdvancedForms.recalculateRelations,next);final raw=await compute(AdvancedForms.encode,next);if(backup||automatic)await LocalBackupHistory.create(prefs);")
+# Relationship configuration is placed in the existing relationship editor
+# rather than creating another entry. Preview against the complete document
+# (including chained dependencies), then approve a single validated save.
+canvas_patch('lib/batch_records.dart',"  void previewCopy(){","""  Future<void> configureCalculation(Map profile)async{
+    final remotePage=widget.targets.firstWhere((p)=>p['id']==profile['target']);
+    final local=BatchRecords.fields(draft)..removeWhere((k,f)=>k==profile['left']||f['type']!='number'||f['hidden']==true);
+    final remoteFields=BatchRecords.fields(remotePage)..removeWhere((_,f)=>f['type']!='number'||f['hidden']==true);
+    if(local.isEmpty||remoteFields.isEmpty){setState(()=>error='أضف حقلاً رقمياً ظاهراً في الجدولين أولاً');return;}
+    final existing=profile['calculation'] as Map?;
+    var active=existing!=null;
+    var dest=existing?['destination'] as String? ??local.keys.first;
+    var source=existing?['remote'] as String? ??remoteFields.keys.first;
+    var op=existing?['op'] as String? ??'copy';
+    var operand=(existing?['constant']??1).toString();
+    if(!local.containsKey(dest))dest=local.keys.first;
+    if(!remoteFields.containsKey(source))source=remoteFields.keys.first;
+    final result=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh){
+      Widget picker(String label,String value,Map<String,Map> options,ValueChanged<String?> f)=>DropdownButtonFormField<String>(initialValue:value,isExpanded:true,decoration:InputDecoration(labelText:label),items:[for(final e in options.entries)DropdownMenuItem(value:e.key,child:Text(e.value['label'].toString()))],onChanged:f);
+      final number=num.tryParse(operand);
+      final valid=number!=null&&number.isFinite&&number.abs()<=1000000000&&(op!='divide'||number!=0);
+      return AlertDialog(title:const Text('الحساب التلقائي المرتبط'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('عند حفظ مساحة العمل يُعاد احتساب الحقل من السجل المرتبط. أي قيمة ناقصة أو مفتاح مكرر أو تبعية دائرية يوقف الحفظ بالكامل.'),
+        SwitchListTile(title:const Text('تفعيل الحساب عند الحفظ'),value:active,onChanged:(v)=>refresh(()=>active=v)),
+        if(active)...[
+          picker('الحقل المحلي الناتج',dest,local,(v){if(v!=null)refresh(()=>dest=v);}),
+          picker('المصدر الرقمي المرتبط',source,remoteFields,(v){if(v!=null)refresh(()=>source=v);}),
+          DropdownButtonFormField<String>(initialValue:op,decoration:const InputDecoration(labelText:'المعادلة'),items:[for(final e in const {'copy':'نقل القيمة','add':'القيمة + ثابت','subtract':'القيمة − ثابت','multiply':'القيمة × ثابت','divide':'القيمة ÷ ثابت','percent':'نسبة مئوية من القيمة'}.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(v){if(v!=null)refresh(()=>op=v);}),
+          if(op!='copy')TextFormField(initialValue:operand,keyboardType:const TextInputType.numberWithOptions(decimal:true,signed:true),decoration:const InputDecoration(labelText:'الثابت أو النسبة'),onChanged:(v)=>refresh(()=>operand=v)),
+        ],
+      ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:!active||op=='copy'||valid?()=>Navigator.pop(ctx,<String,dynamic>{if(active)...{'destination':dest,'remote':source,'op':op,'constant':op=='copy'?1:number!}}):null,child:const Text('اختبار القاعدة'))]);
+    }));
+    if(result==null||!mounted)return;
+    try{
+      final candidate=AdvancedForms.copy(draft),definitions=AdvancedForms.maps(candidate['relations']);
+      final selected=definitions.firstWhere((r)=>r['id']==profile['id']);
+      if(result.isEmpty){selected.remove('calculation');}else{selected['calculation']=result;}
+      final checked=AdvancedForms.recalculateRelations({'schema':1,'pages':[candidate,...widget.targets]});
+      final page=AdvancedForms.maps(checked['pages']).firstWhere((p)=>p['id']==candidate['id']);
+      setState((){draft..clear()..addAll(page);changed=true;copyPreview=null;resultRowsReset();error='تم اختبار القاعدة؛ احفظ التعريف لاعتمادها.';});
+    }catch(e){setState(()=>error=e.toString());}
+  }
+  void resultRowsReset(){result=null;destination=null;remote=null;}
+  void previewCopy(){""")
+canvas_patch('lib/batch_records.dart',"for(final profile in profiles)Card(child:ListTile(title:Text(profile['name'].toString()),onTap:()=>selectProfile(profile),trailing:IconButton(icon:const Icon(Icons.delete_outline),onPressed:()=>setState((){profiles.remove(profile);changed=true;copyPreview=null;})))),","""for(final profile in profiles)Card(child:ListTile(title:Text(profile['name'].toString()),subtitle:Text(profile['calculation']==null?'علاقة استعلام':'حساب تلقائي عند الحفظ'),onTap:()=>selectProfile(profile),trailing:Row(mainAxisSize:MainAxisSize.min,children:[
+          IconButton(tooltip:'الحساب التلقائي',icon:const Icon(Icons.calculate_outlined),onPressed:()=>configureCalculation(profile)),
+          IconButton(tooltip:'حذف تعريف العلاقة',icon:const Icon(Icons.delete_outline),onPressed:()=>setState((){profiles.remove(profile);changed=true;copyPreview=null;})),
+        ]))),""")
+(root/'test/linked_calculations_test.dart').write_text("""import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/advanced_forms_model.dart';
+
+Map<String,dynamic> page(String id,num value)=>{...AdvancedForms.page(id),'id':id,
+ 'fields':<Map<String,dynamic>>[
+ {'id':'student_key','label':'معرف','type':'text','required':true,'hidden':false},
+ {'id':'raw_grade','label':'قيمة','type':'number','required':true,'hidden':false},
+ {'id':'derived_grade','label':'محسوب','type':'number','required':false,'hidden':false}],
+ 'rows':<Map<String,dynamic>>[{'id':'row_one','values':{'student_key':'أ','raw_grade':value}}]};
+Map<String,dynamic> relation(String id,String target,{String remote='raw_grade',String op='percent',num constant=50})=>{'id':id,'name':'حساب','target':target,'left':'student_key','right':'student_key',
+ 'calculation':{'destination':'derived_grade','remote':remote,'op':op,'constant':constant}};
+void main(){
+ test('linked numeric values recalculate in dependency order, persist and do not mutate source',(){
+   final a=page('page_one',80),b=page('page_two',60),c=page('page_three',100);
+   a['relations']=[relation('rel_one','page_two',remote:'derived_grade',op:'add',constant:5)];
+   b['relations']=[relation('rel_two','page_three')];
+   final input={'schema':1,'pages':[a,b,c]};
+   final out=AdvancedForms.recalculateRelations(input);
+   expect(out['pages'][0]['rows'][0]['values']['derived_grade'],55);
+   expect(out['pages'][1]['rows'][0]['values']['derived_grade'],50);
+   expect(a['rows'][0]['values'].containsKey('derived_grade'),false);
+   expect(AdvancedForms.decode(AdvancedForms.encode(out)),out);
+   out['pages'][2]['rows'][0]['values']['raw_grade']=80;
+   final changed=AdvancedForms.recalculateRelations(out);
+   expect(changed['pages'][0]['rows'][0]['values']['derived_grade'],45);
+   expect(out['pages'][0]['rows'][0]['values']['derived_grade'],55);
+ });
+ test('reject ambiguity, hidden values, cycles and key overwrites atomically',(){
+   final a=page('page_one',80),b=page('page_two',100);
+   a['relations']=[relation('rel_one','page_two')];
+   final d={'schema':1,'pages':[a,b]},before=jsonEncode(a);
+   (b['rows'] as List).add({'id':'row_two','values':{'student_key':'أ','raw_grade':75}});
+   expect(()=>AdvancedForms.recalculateRelations(d),throwsFormatException);
+   expect(jsonEncode(a),before);
+   (b['rows'] as List).removeLast();
+   b['fields'][1]['hidden']=true;
+   expect(()=>AdvancedForms.recalculateRelations(d),throwsFormatException);
+   b['fields'][1]['hidden']=false;
+   b['relations']=[relation('rel_two','page_one')];
+   expect(()=>AdvancedForms.recalculateRelations(d),throwsFormatException);
+   b.remove('relations');
+   a['relations'][0]['calculation']['destination']='student_key';
+   expect(()=>AdvancedForms.recalculateRelations(d),throwsFormatException);
+ });
+}
+""",encoding='utf-8')
+print('Studio: automatic cross-table calculations integrated into real local save, with dependency ordering and atomic validation.')
