@@ -3091,3 +3091,164 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: safe curriculum source edition history and restoration integrated into original catalog editor.')
+
+
+# Create actual executable custom buttons in the original section workspace.
+# The manager-only contract is stored inside the section draft, backed up
+# with the existing design, and excluded from incompatible public builds.
+(root/'lib/native_custom_controls.dart').write_text("""import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:madrasati_cards/native_element.dart';
+import 'native_actions.dart';
+
+class NativeCustomControls{
+  static const key='nativeCustomControls';
+  static const icons=<String,IconData>{'star':Icons.star_outline,'book':Icons.menu_book_outlined,'calendar':Icons.calendar_today_outlined,'chart':Icons.analytics_outlined,'folder':Icons.folder_outlined,'edit':Icons.edit_outlined,'plus':Icons.add,'link':Icons.link};
+  static List<Map<String,dynamic>> read(Object? raw){
+    if(raw==null)return [];
+    if(raw is! List||raw.length>12)throw const FormatException('الحد الأقصى ١٢ عنصراً مخصصاً في القسم');
+    final rows=(jsonDecode(jsonEncode(raw)) as List).cast<Map<String,dynamic>>();
+    final ids=<String>{};
+    for(final c in rows){
+      if(c.length!=6||!const {'id','label','color','icon','visible','actions'}.containsAll(c.keys)||c['id'] is! String||!RegExp(r'^custom_[a-z0-9_]{1,40}$').hasMatch(c['id'] as String)||!ids.add(c['id'] as String)||c['label'] is! String||(c['label'] as String).trim().isEmpty||(c['label'] as String).length>60||c['color'] is! String||!RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(c['color'] as String)||!icons.containsKey(c['icon'])||c['visible'] is! bool)throw const FormatException('عنصر مخصص غير صالح');
+      final steps=NativeActionSequence.read(c['actions'],NativeActions.targets);
+      if(steps.last['type']!='route')throw const FormatException('العنصر المخصص يحتاج وجهة مسجلة');
+    }
+    return rows;
+  }
+  static String elementId(String scope,String id)=>'native/$scope/custom/$id';
+  static Map<String,dynamic> duplicate(Map c,String id){
+    final cloned=Map<String,dynamic>.from(jsonDecode(jsonEncode(c)) as Map)..['id']=id;
+    read([cloned]);return cloned;
+  }
+}
+
+class CustomControlEditor extends StatefulWidget{
+  const CustomControlEditor({super.key,required this.initial,required this.styles,required this.scope,required this.routes});
+  final Object? initial;
+  final Map<String,dynamic> styles;
+  final String scope;
+  final Map<String,String> routes;
+  @override State<CustomControlEditor> createState()=>_CustomControlEditorState();
+}
+class _CustomControlEditorState extends State<CustomControlEditor>{
+  late List<Map<String,dynamic>> rows=NativeCustomControls.read(widget.initial);
+  late Map<String,dynamic> styles=Map<String,dynamic>.from(jsonDecode(jsonEncode(widget.styles)) as Map);
+  String nextId(){for(var i=1;;i++){final id='custom_$i';if(!rows.any((r)=>r['id']==id)&&!styles.containsKey(NativeCustomControls.elementId(widget.scope,id)))return id;}}
+  void duplicate(Map<String,dynamic> r){
+    if(rows.length>=12)return;
+    final id=nextId(),copy=NativeCustomControls.duplicate(r,id);
+    final old=NativeCustomControls.elementId(widget.scope,r['id'] as String),fresh=NativeCustomControls.elementId(widget.scope,id);
+    setState((){
+      rows.insert(rows.indexOf(r)+1,copy);
+      if(styles[old] is Map)styles[fresh]=jsonDecode(jsonEncode(styles[old]));
+    });
+  }
+  Future<void> edit([Map<String,dynamic>? original])async{
+    if(widget.routes.isEmpty)return;
+    final c=original==null?<String,dynamic>{'id':nextId(),'label':'','color':'#176B59','icon':'star','visible':true,'actions':[{'type':'route','target':widget.routes.keys.first}]}:Map<String,dynamic>.from(jsonDecode(jsonEncode(original)) as Map);
+    final result=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh){
+      final actions=NativeActionSequence.read(c['actions'],NativeActions.targets);
+      final route=actions.last['target'] as String;
+      final options={...widget.routes,if(!widget.routes.containsKey(route))route:'غير متاح حالياً: '+(NativeActions.targets[route]??route)};
+      return AlertDialog(title:const Text('خصائص الزر المخصص'),content:SizedBox(width:440,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        TextFormField(initialValue:c['label'] as String,maxLength:60,decoration:const InputDecoration(labelText:'عنوان الزر'),onChanged:(v)=>refresh(()=>c['label']=v)),
+        DropdownButtonFormField<String>(initialValue:c['icon'] as String,decoration:const InputDecoration(labelText:'الأيقونة'),items:[for(final e in NativeCustomControls.icons.entries)DropdownMenuItem(value:e.key,child:Icon(e.value))],onChanged:(v){if(v!=null)refresh(()=>c['icon']=v);}),
+        Wrap(spacing:8,runSpacing:6,children:[for(final hex in ['#176B59','#356BD3','#8056C5','#B74772','#A66E20','#168391','#475569','#B91C1C'])ChoiceChip(label:CircleAvatar(backgroundColor:Color(0xff000000|int.parse(hex.substring(1),radix:16)),radius:10),selected:c['color']==hex,onSelected:(_)=>refresh(()=>c['color']=hex))]),
+        SwitchListTile(title:const Text('إظهار الزر'),value:c['visible']==true,onChanged:(v)=>refresh(()=>c['visible']=v)),
+        const Divider(),const Text('الإجراءات قبل فتح الوظيفة'),
+        for(var i=0;i<actions.length-1;i++)Card(child:Column(children:[
+          Row(children:[Expanded(child:Text(actions[i]['type']=='confirm'?'تأكيد':'رسالة')),IconButton(onPressed:i==0?null:()=>refresh((){final step=actions.removeAt(i);actions.insert(i-1,step);c['actions']=actions;}),icon:const Icon(Icons.arrow_upward)),IconButton(onPressed:()=>refresh((){actions.removeAt(i);c['actions']=actions;}),icon:const Icon(Icons.delete_outline))]),
+          TextFormField(key:ValueKey('step-$i-'+actions[i]['type']),initialValue:actions[i]['text'] as String,maxLength:240,decoration:const InputDecoration(labelText:'نص الإجراء'),onChanged:(v){actions[i]['text']=v;c['actions']=actions;}),
+        ])),
+        Wrap(spacing:6,children:[
+          TextButton.icon(onPressed:actions.length>=6?null:()=>refresh((){actions.insert(actions.length-1,{'type':'confirm','text':'هل تريد المتابعة؟'});c['actions']=actions;}),icon:const Icon(Icons.check_circle_outline),label:const Text('تأكيد')),
+          TextButton.icon(onPressed:actions.length>=6?null:()=>refresh((){actions.insert(actions.length-1,{'type':'message','text':'رسالة توضيحية'});c['actions']=actions;}),icon:const Icon(Icons.message_outlined),label:const Text('رسالة')),
+        ]),
+        DropdownButtonFormField<String>(initialValue:route,isExpanded:true,decoration:const InputDecoration(labelText:'الوظيفة الأصلية النهائية'),items:[for(final e in options.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v){if(v!=null)refresh((){actions[actions.length-1]={'type':'route','target':v};c['actions']=actions;});}),
+      ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:(c['label'] as String).trim().isEmpty?null:(){try{Navigator.pop(ctx,NativeCustomControls.read([c]).single);}catch(e){ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}},child:const Text('اعتماد الزر'))]);
+    }));
+    if(result==null||!mounted)return;
+    setState((){if(original==null){rows.add(result);}else{rows[rows.indexOf(original)]=result;}});
+  }
+  Future<void> remove(Map<String,dynamic> r)async{
+    final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('حذف الزر المخصص؟'),content:const Text('لا تُحذف الوظيفة الأصلية أو أي سجل.'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('حذف'))]));
+    if(ok==true&&mounted)setState((){rows.remove(r);styles.remove(NativeCustomControls.elementId(widget.scope,r['id'] as String));});
+  }
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('عناصر القسم المخصصة')),body:Column(children:[
+    const Padding(padding:EdgeInsets.all(12),child:Text('أزرار فعلية تظهر في شريط الأدوات داخل معاينة القسم. اسحب لترتيبها أو انسخها مع جميع خصائصها وإجراءاتها.')),
+    Expanded(child:ReorderableListView.builder(itemCount:rows.length,onReorder:(from,to)=>setState((){if(to>from)to--;rows.insert(to,rows.removeAt(from));}),itemBuilder:(c,i){
+      final r=rows[i];
+      return Card(key:ValueKey(r['id']),child:ListTile(leading:CircleAvatar(backgroundColor:Color(0xff000000|int.parse((r['color'] as String).substring(1),radix:16)),child:Icon(NativeCustomControls.icons[r['icon']],color:Colors.white)),title:Text(r['label'] as String),subtitle:Text(r['visible']==true?'ظاهر • '+NativeActions.targets[(r['actions'] as List).last['target']]!:'مخفي'),onTap:()=>edit(r),trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(tooltip:'نسخ العنصر والوظيفة',onPressed:rows.length>=12?null:()=>duplicate(r),icon:const Icon(Icons.copy)),IconButton(tooltip:'حذف العنصر',onPressed:()=>remove(r),icon:const Icon(Icons.delete_outline))])));
+    })),
+    Padding(padding:const EdgeInsets.all(12),child:FilledButton.tonalIcon(onPressed:rows.length>=12||widget.routes.isEmpty?null:()=>edit(),icon:const Icon(Icons.add),label:const Text('إنشاء زر جديد'))),
+  ]),bottomNavigationBar:SafeArea(child:Padding(padding:const EdgeInsets.all(12),child:FilledButton.icon(onPressed:()=>Navigator.pop(context,{'rows':NativeCustomControls.read(rows),'styles':styles}),icon:const Icon(Icons.save),label:const Text('اعتماد العناصر')))));
+}
+""",encoding='utf-8')
+# Draft validation and publication gate. Do not export unsupported controls.
+canvas_patch('lib/design_contract.dart',"import 'local_functional.dart';","import 'local_functional.dart';\nimport 'native_custom_controls.dart';")
+canvas_patch('lib/design_contract.dart',"LocalFunctional.read(e.key as String,v[LocalFunctional.key]);","LocalFunctional.read(e.key as String,v[LocalFunctional.key]);NativeCustomControls.read(v[NativeCustomControls.key]);")
+canvas_patch('lib/appearance_design.dart',"import 'native_actions.dart';","import 'native_actions.dart';\nimport 'native_custom_controls.dart';")
+canvas_patch('lib/appearance_design.dart',"section.remove(LocalFunctional.key);","section.remove(LocalFunctional.key);section.remove(NativeCustomControls.key);")
+canvas_patch('lib/appearance_editor.dart',"import 'native_preview/native_section.dart';","import 'native_preview/native_section.dart';\nimport 'native_custom_controls.dart';\nimport 'native_actions.dart';")
+canvas_patch('lib/appearance_editor.dart',"appearance:profile,liveAppearance:()=>profile,designWorkspace:true,","appearance:profile,liveAppearance:()=>profile,designWorkspace:true,liveCustomControls:()=>customRows,")
+canvas_patch('lib/appearance_editor.dart',"  void changeElements(Map<String,dynamic> next){","""  List<Map<String,dynamic>> get customRows=>NativeCustomControls.read(((doc['sections'] as Map? ?? {})[widget.scope] as Map?)?[NativeCustomControls.key]);
+  Future<void> addCustomControls()async{
+    final sections=doc['sections'] as Map? ?? {};
+    final routes={for(final e in NativeActions.targets.entries)if(NativeActions.enabled(e.key,Map<String,dynamic>.from(sections[e.key.split('/').first] as Map? ?? {})))e.key:e.value};
+    final next=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>CustomControlEditor(initial:customRows,styles:individual,scope:widget.scope,routes:routes)));
+    if(next!=null&&mounted){
+      try{
+        final rows=NativeCustomControls.read(next['rows']),styles=AppearanceDesign.readElements(next['styles']);
+        change((){final sections=(doc['sections']??=<String,dynamic>{}) as Map;final section=(sections[widget.scope]??=<String,dynamic>{}) as Map;section[NativeCustomControls.key]=rows;doc['elementAppearance']=styles;});
+      }catch(e){ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}
+    }
+  }
+  void changeElements(Map<String,dynamic> next){""")
+canvas_patch('lib/appearance_editor.dart',"Icon(Icons.dashboard_customize,color:sectionColor),const SizedBox(width:8),const Expanded(child:Text('الشاشة الأصلية • اختر عناصرها مباشرة',maxLines:2)),","Icon(Icons.dashboard_customize,color:sectionColor),const SizedBox(width:8),const Expanded(child:Text('الشاشة الأصلية • اختر عناصرها مباشرة',maxLines:2)),IconButton(tooltip:'إضافة وإدارة عناصر القسم',onPressed:addCustomControls,icon:const Icon(Icons.add_box_outlined)),")
+canvas_patch('lib/native_preview/native_section.dart',"import '../native_actions.dart';","import '../native_actions.dart';\nimport '../native_custom_controls.dart';")
+canvas_patch('lib/native_preview/native_section.dart',"this.onDesignPanel,this.liveElements});","this.onDesignPanel,this.liveElements,this.liveCustomControls});")
+canvas_patch('lib/native_preview/native_section.dart',"  final Map<String,dynamic> Function()? liveElements;","  final Map<String,dynamic> Function()? liveElements;\n  final List<Map<String,dynamic>> Function()? liveCustomControls;")
+canvas_patch('lib/native_preview/native_section.dart',"  void openRoute(String id){","""  Future<void> runCustomControl(Map<String,dynamic> row)async{
+    final steps=NativeActionSequence.read(row['actions'],NativeActions.targets),target=steps.last['target'] as String;
+    final (scope,_)=NativeActions.parse(target);
+    if(!NativeActions.enabled(target,settingsFor(scope)))return;
+    await NativeActionSequence.run(steps,active:()=>mounted&&NativeActions.enabled(target,settingsFor(scope)),original:null,navigate:openRoute,
+      confirm:(text)async=>(await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('تأكيد'),content:Text(text),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('متابعة'))])))==true,
+      message:(text)async{await showDialog<void>(context:context,builder:(c)=>AlertDialog(title:const Text('رسالة'),content:Text(text),actions:[FilledButton(onPressed:()=>Navigator.pop(c),child:const Text('متابعة'))]));});
+  }
+  Widget customToolbar(){
+    if(widget.toolId!=null)return const SizedBox.shrink();
+    final rows=(widget.liveCustomControls?.call()??NativeCustomControls.read(widget.settings[NativeCustomControls.key])).where((r)=>r['visible']==true).toList();
+    if(rows.isEmpty)return const SizedBox.shrink();
+    return SizedBox(height:56,child:ListView.separated(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:8,vertical:6),itemCount:rows.length,separatorBuilder:(_,__)=>const SizedBox(width:6),itemBuilder:(c,i){
+      final r=rows[i],target=(r['actions'] as List).last['target'] as String;
+      final (scope,_)=NativeActions.parse(target);
+      final color=Color(0xff000000|int.parse((r['color'] as String).substring(1),radix:16));
+      return NativeElement(id:NativeCustomControls.elementId(widget.scope,r['id'] as String),title:r['label'] as String,child:FilledButton.icon(
+        style:FilledButton.styleFrom(backgroundColor:color,foregroundColor:ThemeData.estimateBrightnessForColor(color)==Brightness.dark?Colors.white:Colors.black),
+        onPressed:NativeActions.enabled(target,settingsFor(scope))?()=>runCustomControl(r):null,icon:Icon(NativeCustomControls.icons[r['icon']]),label:Text(r['label'] as String)));
+    }));
+  }
+  void openRoute(String id){""")
+canvas_patch('lib/native_preview/native_section.dart',"Expanded(child:FutureBuilder<Widget>(future:content,","customToolbar(),Expanded(child:FutureBuilder<Widget>(future:content,")
+(root/'test/native_custom_controls_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import '../lib/native_custom_controls.dart';
+import '../lib/appearance_design.dart';
+
+void main(){
+ test('custom native button clone retains ordered actions but has distinct identity',(){
+   final r={'id':'custom_1','label':'البحث','color':'#176B59','icon':'book','visible':true,'actions':[{'type':'confirm','text':'متابعة؟'},{'type':'route','target':'khattati/search'}]};
+   final copy=NativeCustomControls.duplicate(r,'custom_2');
+   expect(NativeCustomControls.read([r,copy]).length,2);
+   expect(copy['actions'],r['actions']);
+   copy['actions'][0]['text']='رسالة أخرى';
+   expect(r['actions'][0]['text'],'متابعة؟');
+   expect(()=>NativeCustomControls.read([r,r]),throwsFormatException);
+   expect(()=>NativeCustomControls.read([{...r,'actions':[{'type':'route','target':'missing'}]}]),throwsFormatException);
+   final public=AppearanceDesign.publicDocument({'sections':{'khattati':{NativeCustomControls.key:[r]}}});
+   expect(public['sections']['khattati'].containsKey(NativeCustomControls.key),false);
+ });
+}
+""",encoding='utf-8')
+print('Studio: actual locally added custom native-route buttons, clone with style/action sequence, ordering and validation integrated.')
