@@ -607,3 +607,86 @@ void main(){
     print('Studio native surfaces:',summary['screens'],'actual Scaffold sites;',summary['cards'],'actual Card sites.')
 
 _screen_surfaces()
+
+# Phase 4: independently hide and restore registered real controls without
+# destroying a form's controller, values, or the native callback.
+def _element_visibility():
+    p=project/'preview_modules/card_settings/lib/native_element.dart'
+    source=p.read_text(encoding='utf-8')
+    def rep(a,b):
+        nonlocal source
+        if source.count(a)!=1:raise SystemExit('Visibility anchor mismatch: '+a[:120])
+        source=source.replace(a,b,1)
+    rep("      }else if(entry.key=='padding'||entry.key=='borderWidth'){","""      }else if(entry.key=='hidden'){
+        if(value is! bool||id.contains('/screen/'))throw const FormatException('لا يمكن إخفاء شاشة كاملة أو استخدام قيمة غير منطقية');
+      }else if(entry.key=='padding'||entry.key=='borderWidth'){""")
+    rep("..remove('destination')..remove('actions');","..remove('destination')..remove('actions')..remove('hidden');")
+    rep("if(existing.containsKey('actions'))'actions':existing['actions']};","if(existing.containsKey('actions'))'actions':existing['actions'],if(existing.containsKey('hidden'))'hidden':existing['hidden']};")
+    rep("        group('الألوان',Icons.palette_outlined", """        if(!id.contains('/screen/'))SwitchListTile(
+          title:const Text('إظهار العنصر في وضع التشغيل'),
+          subtitle:const Text('إخفاء مؤقت مع حفظ قيمه؛ يبقى العنصر متاحاً في وضع التحرير والفهرس. لا تخفِ حقلاً مطلوباً للعملية.'),
+          value:draft['hidden']!=true,onChanged:(v)=>update((){if(v){draft.remove('hidden');}else{draft['hidden']=true;}})),
+        group('الألوان',Icons.palette_outlined""")
+    rep("    return Padding(padding:EdgeInsets.all(margin),child:ConstrainedBox(","    return Visibility(visible:style['hidden']!=true||c.editing,maintainState:true,child:Padding(padding:EdgeInsets.all(margin),child:ConstrainedBox(")
+    rep("    ])));\n  }\n}\n\n\n/// Applies", "    ]))));\n  }\n}\n\n\n/// Applies")
+    rep("    return ConstrainedBox(constraints:BoxConstraints(minWidth:width??0,maxWidth:width??double.infinity,minHeight:height??0),child:Stack(fit:StackFit.passthrough,children:[","    return Visibility(visible:screen||style['hidden']!=true||controller.editing,maintainState:true,child:ConstrainedBox(constraints:BoxConstraints(minWidth:width??0,maxWidth:width??double.infinity,minHeight:height??0),child:Stack(fit:StackFit.passthrough,children:[")
+    rep("    ]));\n  }\n}\n","    ])));\n  }\n}\n")
+    a=project/'lib/appearance_design.dart'
+    design=a.read_text(encoding='utf-8')
+    before="if(e.key.toString().startsWith('native/')&&value is Map&&(value.containsKey('destination')||value.containsKey('actions'))){"
+    after="if(e.key.toString().startsWith('native/')&&value is Map&&(value.containsKey('destination')||value.containsKey('actions')||value.containsKey('hidden'))){\n      if(value.containsKey('hidden')&&(value['hidden'] is! bool||e.key.toString().contains('/screen/')))throw const FormatException('إخفاء عنصر غير صالح');"
+    if design.count(before)!=1:raise SystemExit('Draft visibility validation anchor')
+    design=design.replace(before,after,1)
+    before="final visual=clone(value)..remove('destination')..remove('actions');"
+    if design.count(before)!=1:raise SystemExit('Draft visibility properties anchor')
+    design=design.replace(before,"final visual=clone(value)..remove('destination')..remove('actions')..remove('hidden');",1)
+    t=project/'test/native_element_visibility_test.dart'
+    t.write_text("""import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_cards/native_element.dart';
+import '../lib/appearance_design.dart';
+
+void main(){
+ test('hidden overrides validate, survive history, and never copy implicitly',(){
+   const id='native/records/field/one';
+   final c=NativeElementController({},onChanged:(v)=>AppearanceDesign.readElements(v));
+   c.setStyle(id,{'hidden':true,'radius':16});
+   expect(c.style(id)['hidden'],true);
+   expect(AppearanceDesign.readElements(c.snapshot)[id]['hidden'],true);
+   c.copyVisual(c.style(id));
+   expect(c.pasteVisual({}).containsKey('hidden'),false);
+   expect(c.pasteVisual({'hidden':true})['hidden'],true);
+   expect(()=>c.setStyle(id,{'hidden':'true'}),throwsFormatException);
+   expect(()=>c.setStyle('native/records/screen/one',{'hidden':true}),throwsFormatException);
+   c.history(false);expect(c.style(id),isEmpty);
+   c.history(true);expect(c.style(id)['hidden'],true);
+   c.dispose();
+ });
+ testWidgets('hiding and restoring a real native field retains its state and entered value',(t)async{
+   const id='native/records/field/one';
+   final c=NativeElementController({},onChanged:(_){});
+   await t.pumpWidget(MaterialApp(home:NativeElementScope(controller:c,child:const Scaffold(body:Center(child:NativeElement(id:id,title:'حقل',longPress:false,child:TextFormField(initialValue:'الأصل')))))));
+   final field=find.byType(TextFormField);
+   await t.enterText(field,'قيمة أصلية');
+   final state=t.state(field);
+   c.setStyle(id,{'hidden':true});await t.pumpAndSettle();
+   expect(field,findsNothing);
+   expect(t.state(find.byType(TextFormField,skipOffstage:false)),same(state));
+   c.toggle();await t.pumpAndSettle();
+   expect(field,findsOneWidget);
+   expect(find.byKey(const ValueKey('native-edit-'+id)),findsOneWidget);
+   c.setStyle(id,{});c.toggle();await t.pumpAndSettle();
+   expect(t.state(field),same(state));
+   expect(t.widget<EditableText>(find.byType(EditableText)).controller.text,'قيمة أصلية');
+   await t.pumpWidget(const SizedBox.shrink());c.dispose();
+ });
+}
+""",encoding='utf-8')
+    p.write_text(source,encoding='utf-8')
+    a.write_text(design,encoding='utf-8')
+    report=project/'build/studio-visual-audit/native-surface-inventory.json'
+    report.parent.mkdir(parents=True,exist_ok=True)
+    shutil.copyfile(project/'NATIVE-SCREEN-SURFACE-AUDIT.json',report)
+    print('Studio: independent native visibility with mounted field preservation and exported surface inventory.')
+
+_element_visibility()
