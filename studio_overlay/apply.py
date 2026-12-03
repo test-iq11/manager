@@ -1594,7 +1594,7 @@ def _record_delete_events():
     }catch(e){if(mounted)setState(()=>error=e.toString());}
   }
   void runQuery() {""")
-    rep(p,"          if(queryRows!.isEmpty)const Text('لا توجد سجلات مطابقة'),","""          if(queryRows!.isEmpty)const Text('لا توجد سجلات مطابقة'),
+    rep(p,"          if (queryRows!.isEmpty) const Text('لا توجد سجلات مطابقة'),","""          if(queryRows!.isEmpty)const Text('لا توجد سجلات مطابقة'),
           if(queryRows!.isNotEmpty)OutlinedButton.icon(onPressed:previewRemoval,icon:const Icon(Icons.delete_outline),label:const Text('اختبار حذف نتائج الاستعلام')),""")
     p='lib/advanced_forms_page.dart'
     path=project/p
