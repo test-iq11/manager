@@ -480,7 +480,7 @@ class NativeScreenSurface extends StatelessWidget {
     final width=screen?null:number(style,'width'),height=screen?null:number(style,'height');
     return ConstrainedBox(constraints:BoxConstraints(minWidth:width??0,maxWidth:width??double.infinity,minHeight:height??0),child:Stack(fit:StackFit.passthrough,children:[
       if(background!=null||gradientEnd!=null||shadow!=null)Positioned.fill(child:IgnorePointer(child:DecoratedBox(decoration:decoration))),
-      Padding(padding:EdgeInsets.all(pad),child:content),
+      Padding(key:const ValueKey('native-surface-content'),padding:EdgeInsets.all(pad),child:content),
       if(border!=null||controller.editing)Positioned.fill(child:IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(borderRadius:BorderRadius.circular(radius),border:Border.all(color:border??colors.primary.withValues(alpha:.65),width:number(style,'borderWidth')??1))))),
       if(controller.editing)PositionedDirectional(top:2,end:2,child:Material(color:colors.primaryContainer,borderRadius:BorderRadius.circular(12),child:InkWell(
         key:ValueKey('native-surface-edit-'+id),borderRadius:BorderRadius.circular(12),onTap:()=>editor.edit(context,controller),
@@ -889,3 +889,15 @@ void main(){
     print('Studio layout:',summary['layouts'],'source layouts;',summary['drawings'],'drawing surfaces.')
 
 _native_layout_order()
+
+
+# Fix state retention when a decoration is inserted before an existing
+# control: Flutter must reconcile the original keyed child, not replace it.
+def _keep_native_content_key():
+    p=project/'preview_modules/card_settings/lib/native_element.dart'
+    source=p.read_text(encoding='utf-8')
+    anchor='      GestureDetector(behavior:HitTestBehavior.deferToChild,onLongPress:'
+    if source.count(anchor)!=1:raise SystemExit('Original control content key anchor changed')
+    source=source.replace(anchor,"      GestureDetector(key:const ValueKey('native-original-content'),behavior:HitTestBehavior.deferToChild,onLongPress:",1)
+    p.write_text(source,encoding='utf-8')
+_keep_native_content_key()
