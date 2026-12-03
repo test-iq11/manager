@@ -405,3 +405,205 @@ def _native_form_controls():
     print('Studio: executable local form links in custom controls with source lookup and reentrancy guard.')
 
 _native_form_controls()
+
+# Phase 4/5: independently editable real native screen and card surfaces.
+# Reuse the established lexical scanner, but preserve all original controls.
+def _screen_surfaces():
+    import ast, re, collections
+    scanner=ast.parse((overlay/'phase_one_source.py').read_text(encoding='utf-8'))
+    helpers={'mask','close','scope_for','quote'}
+    ns={'re':re,'json':json}
+    exec(compile(ast.Module(body=[n for n in scanner.body if isinstance(n,ast.FunctionDef) and n.name in helpers],type_ignores=[]),'screen-scanner','exec'),ns)
+    mask,close,scope_for,quote=(ns[k] for k in ('mask','close','scope_for','quote'))
+    module=project/'preview_modules/card_settings/lib/native_element.dart'
+    dart=module.read_text(encoding='utf-8')
+    if 'class NativeScreenSurface ' in dart:raise SystemExit('Duplicate surface module')
+    dart+="""
+
+/// Applies a separate visual profile to a real screen or card. The existing
+/// child remains mounted; editing a surface never absorbs its inner controls.
+class NativeScreenSurface extends StatelessWidget {
+  const NativeScreenSurface({super.key,required this.id,required this.title,required this.child,this.screen=true});
+  final String id,title;
+  final Widget child;
+  final bool screen;
+  Color? color(Object? raw)=>raw is String&&RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(raw)?Color(0xff000000|int.parse(raw.substring(1),radix:16)):null;
+  double? number(Map style,String key)=>(style[key] as num?)?.toDouble();
+
+  @override Widget build(BuildContext context){
+    final controller=NativeElementScope.of(context);
+    if(controller==null)return child;
+    final editor=NativeElement(id:id,title:title,child:const SizedBox.shrink(),longPress:false);
+    if(controller.editable)controller.observe(editor);
+    final style=controller.style(id);
+    final base=Theme.of(context),colors=base.colorScheme;
+    // A stable screen-specific layout family, not a single section-wide tint.
+    final family=id.codeUnits.fold<int>(0,(a,b)=>a+b)%3;
+    final defaultRadius=screen?const [16.0,22.0,12.0][family]:18.0;
+    final radius=number(style,'radius')??defaultRadius;
+    final accent=color(style['foreground']),background=color(style['background']),border=color(style['border']);
+    final shadow=color(style['shadow']),gradientEnd=color(style['gradient']);
+    final shape=RoundedRectangleBorder(borderRadius:BorderRadius.circular(radius),side:BorderSide(color:border??colors.outlineVariant,width:number(style,'borderWidth')??1));
+    final cardColor=background??(screen?Color.alphaBlend(colors.primary.withValues(alpha:base.brightness==Brightness.dark?.05:.025),colors.surface):null);
+    final theme=base.copyWith(
+      colorScheme:accent==null?colors:colors.copyWith(primary:accent),
+      scaffoldBackgroundColor:screen?background:null,
+      iconTheme:base.iconTheme.copyWith(color:accent,size:number(style,'iconSize')),
+      cardTheme:base.cardTheme.copyWith(color:cardColor,shape:shape,
+        elevation:number(style,'blur')==null?(screen?const [0.0,1.0,0.0][family]:null):(number(style,'blur')!/4).clamp(0,10).toDouble(),
+        shadowColor:shadow,margin:number(style,'margin')==null?null:EdgeInsets.all(number(style,'margin')!)),
+      inputDecorationTheme:base.inputDecorationTheme.copyWith(border:OutlineInputBorder(borderRadius:BorderRadius.circular(radius))),
+      listTileTheme:base.listTileTheme.copyWith(shape:shape,contentPadding:screen?EdgeInsets.symmetric(horizontal:const [12.0,16.0,10.0][family],vertical:const [3.0,5.0,2.0][family]):null),
+      appBarTheme:base.appBarTheme.copyWith(backgroundColor:screen?background:null,foregroundColor:accent),
+    );
+    // Preserve explicit Card semantics and callbacks, but make its own visual
+    // overrides take priority over the surrounding screen theme.
+    Widget actual=child;
+    if(child is Card&&!screen){
+      final card=child as Card;
+      actual=Card(key:card.key,color:background??card.color,shadowColor:shadow??card.shadowColor,
+        surfaceTintColor:card.surfaceTintColor,elevation:number(style,'blur')==null?card.elevation:(number(style,'blur')!/4).clamp(0,10).toDouble(),
+        shape:style.containsKey('radius')||border!=null||style.containsKey('borderWidth')?shape:card.shape,
+        borderOnForeground:card.borderOnForeground,margin:number(style,'margin')==null?card.margin:EdgeInsets.all(number(style,'margin')!),
+        clipBehavior:card.clipBehavior,semanticContainer:card.semanticContainer,child:card.child);
+    }
+    final font=number(style,'font'),media=MediaQuery.of(context);
+    final content=Theme(data:theme,child:MediaQuery(data:font==null?media:media.copyWith(textScaler:TextScaler.linear(media.textScaler.scale(14)/14*font/14)),child:actual));
+    final pad=number(style,'padding')??0;
+    final angle=(number(style,'angle')??135)*math.pi/180;
+    final decoration=BoxDecoration(
+      borderRadius:BorderRadius.circular(radius),
+      color:gradientEnd==null?background:null,
+      gradient:gradientEnd==null?null:LinearGradient(begin:Alignment(math.cos(angle),math.sin(angle)),end:Alignment(-math.cos(angle),-math.sin(angle)),colors:[background??colors.surface,gradientEnd]),
+      boxShadow:shadow==null?null:[BoxShadow(color:shadow,blurRadius:number(style,'blur')??8,offset:Offset(0,number(style,'offset')??4))],
+    );
+    final width=screen?null:number(style,'width'),height=screen?null:number(style,'height');
+    return ConstrainedBox(constraints:BoxConstraints(minWidth:width??0,maxWidth:width??double.infinity,minHeight:height??0),child:Stack(fit:StackFit.passthrough,children:[
+      if(background!=null||gradientEnd!=null||shadow!=null)Positioned.fill(child:IgnorePointer(child:DecoratedBox(decoration:decoration))),
+      Padding(padding:EdgeInsets.all(pad),child:content),
+      if(border!=null||controller.editing)Positioned.fill(child:IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(borderRadius:BorderRadius.circular(radius),border:Border.all(color:border??colors.primary.withValues(alpha:.65),width:number(style,'borderWidth')??1))))),
+      if(controller.editing)PositionedDirectional(top:2,end:2,child:Material(color:colors.primaryContainer,borderRadius:BorderRadius.circular(12),child:InkWell(
+        key:ValueKey('native-surface-edit-'+id),borderRadius:BorderRadius.circular(12),onTap:()=>editor.edit(context,controller),
+        child:Padding(padding:const EdgeInsets.all(6),child:Icon(screen?Icons.dashboard_customize_outlined:Icons.style_outlined,size:16,color:colors.onPrimaryContainer))))),
+    ]));
+  }
+}
+"""
+    # The existing editor and index share this same model. Do not offer a
+    # fixed screen width/height, which would shrink a phone's actual Scaffold.
+    anchor="number('width','عرض العنصر (ضمن المساحة المتاحة)',80,600,160),number('height','الحد الأدنى للارتفاع',44,160,48),"
+    if dart.count(anchor)!=1:raise SystemExit('Surface dimensions editor changed')
+    dart=dart.replace(anchor,"if(!id.contains('/screen/'))...["+anchor[:-1]+"],",1)
+    # Do not wrap typed fields such as appBar, preferred size, painting objects
+    # or constructor references. Only ordinary Widget expression positions.
+    rx=re.compile(r'(?P<position>\\breturn\\s+|=>\\s*|\\b(?:child|home):\\s*)(?P<isconst>const\\s+)?(?P<kind>Scaffold|Card)(?:\\.(?:filled|outlined))?\\s*\\(')
+    native_rx=re.compile(r'\\bNativeElement\\s*\\(')
+    sites={};rows=[];pending={}
+    roots=[project/'lib/native_preview',project/'preview_modules/sajli/lib',project/'preview_modules/library/lib/user']
+    for folder in roots:
+        for path in sorted(folder.rglob('*.dart')):
+            name=path.relative_to(project).as_posix()
+            scope=scope_for(name)
+            if not scope:continue
+            source=path.read_text(encoding='utf-8')
+            if not rx.search(source):continue
+            masked=mask(source)
+            manual=[(m.start(),close(masked,m.end()-1)) for m in native_rx.finditer(masked)]
+            seen=collections.Counter();edits=[];counts={'screen':0,'card':0}
+            for m in rx.finditer(masked):
+                kind=m.group('kind')
+                start=m.start('isconst') if m.group('isconst') else m.start('kind')
+                end=close(masked,m.end()-1)
+                if kind=='Card' and any(a<=start<b for a,b in manual):continue
+                # Avoid an explicitly typed Scaffold/Card-returning method.
+                prefix=masked[max(0,m.start()-180):m.start()]
+                if re.search(r'\\b(?:Scaffold|Card)\\s+\\w+\\s*\\([^{};]*\\)\\s*(?:\\{\\s*)?$',prefix):continue
+                role='screen' if kind=='Scaffold' else 'card'
+                # Stable source-role IDs; do not derive them from record values.
+                # The lexical position is only a duplicate disambiguator.
+                signature=re.sub(r'\\s+','',source[start:end])
+                key=hashlib.sha256((name+'\\0'+role+'\\0'+signature).encode()).hexdigest()[:16]
+                seen[key]+=1
+                site='native/'+scope+'/'+role+'/'+key+('/'+str(seen[key]) if seen[key]>1 else '')
+                # Extract a source-static Arabic label if present, not a runtime value.
+                literal=re.search(r"""(?:title|label)\\s*:\\s*(?:const\\s+)?Text\\(\\s*(['"])([^'"\\n$]{1,60})\\1""",source[start:end])
+                title=(literal.group(2) if literal else ('تصميم شاشة' if role=='screen' else 'تصميم بطاقة'))+' · '+path.name+':'+str(source.count('\\n',0,start)+1)
+                if site in sites:raise SystemExit('Duplicate screen site '+site)
+                sites[site]=title;counts[role]+=1
+                prefix=('const ' if m.group('isconst') else '')+'NativeScreenSurface(id:'+quote(site)+',title:'+quote(title)+',screen:'+str(role=='screen').lower()+',child:'
+                edits.extend([(start,prefix),(end,')')])
+            if not edits:continue
+            for pos,fragment in sorted(edits,key=lambda x:x[0],reverse=True):source=source[:pos]+fragment+source[pos:]
+            if "import 'package:madrasati_cards/native_element.dart';" not in source and not re.search(r'^\\s*part of\\b',source,re.M):
+                anchor="import 'package:flutter/material.dart';"
+                if source.count(anchor)!=1:raise SystemExit('Missing surface import '+name)
+                source=source.replace(anchor,anchor+"\\nimport 'package:madrasati_cards/native_element.dart';",1)
+            pending[path]=source
+            rows.append({'source':name,'scope':scope,**counts})
+    if not sites or not any('/screen/' in x for x in sites):raise SystemExit('No original screens found')
+    # Add to the existing searchable catalog, never advertise a surface as a
+    # redirectable action. A separate audit distinguishes screens and cards.
+    cat=project/'lib/native_preview/native_site_catalog.dart'
+    contents=cat.read_text(encoding='utf-8')
+    anchor='};\\nconst nativeRedirectableSites'
+    if contents.count(anchor)!=1:raise SystemExit('Surface catalog anchor changed')
+    entries=''.join('  '+quote(k)+':'+quote(v)+',\\n' for k,v in sorted(sites.items()))
+    contents=contents.replace(anchor,entries+anchor,1)
+    test=project/'test/native_screen_surfaces_test.dart'
+    if test.exists():raise SystemExit('Unexpected screen test')
+    test.write_text("""import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_cards/native_element.dart';
+import '../lib/appearance_design.dart';
+import '../lib/native_preview/native_site_catalog.dart';
+
+void main(){
+  test('independent surface IDs are indexed but not redirected',(){
+    final surfaces=nativeSiteCatalog.keys.where((k)=>k.contains('/screen/')||k.contains('/card/')).toList();
+    expect(surfaces,isNotEmpty);
+    expect(surfaces.any((k)=>k.contains('/screen/')),true);
+    expect(surfaces.any(nativeRedirectableSites.contains),false);
+    final c=NativeElementController({},onChanged:(next)=>AppearanceDesign.readElements(next));
+    c.setStyle('native/records/screen/one',{'background':'#356BD3','radius':20});
+    c.setStyle('native/records/screen/two',{'background':'#168391','radius':12});
+    expect(c.style('native/records/screen/one')['background'],'#356BD3');
+    expect(c.style('native/records/screen/two')['background'],'#168391');
+    c.history(false);expect(c.style('native/records/screen/two'),isEmpty);
+    expect(c.style('native/records/screen/one')['radius'],20);
+    c.dispose();
+  });
+  testWidgets('real scaffold and card styles preserve mounted inner field and callback',(t)async{
+    final c=NativeElementController({},onChanged:(_){});
+    var calls=0;
+    const screen='native/records/screen/one',card='native/records/card/one',field='native/records/field/one';
+    await t.pumpWidget(MaterialApp(home:NativeElementScope(controller:c,child:NativeScreenSurface(id:screen,title:'الشاشة',child:Scaffold(body:Center(child:NativeScreenSurface(id:card,title:'بطاقة',screen:false,child:Card(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      const NativeElement(id:field,title:'حقل',longPress:false,child:TextField()),
+      FilledButton(onPressed:()=>calls++,child:const Text('حفظ')),
+    ])))))))));
+    await t.enterText(find.byType(TextField),'قيمة أصلية');
+    final state=t.state(find.byType(TextField));
+    c.setStyle(screen,{'background':'#DDEEFF','radius':20});
+    c.setStyle(card,{'background':'#FFFFFF','radius':12,'border':'#356BD3'});
+    await t.pumpAndSettle();
+    expect(t.state(find.byType(TextField)),same(state));
+    expect(t.widget<EditableText>(find.byType(EditableText)).controller.text,'قيمة أصلية');
+    expect(t.widget<Card>(find.byType(Card).first).color,const Color(0xffFFFFFF));
+    await t.tap(find.text('حفظ'));await t.pumpAndSettle();
+    expect(calls,1);
+    c.toggle();await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('native-surface-edit-'+screen)),findsOneWidget);
+    expect(find.byKey(const ValueKey('native-surface-edit-'+card)),findsOneWidget);
+    expect(find.byKey(const ValueKey('native-edit-'+field)),findsOneWidget);
+    expect(t.takeException(),isNull);
+    await t.pumpWidget(const SizedBox.shrink());c.dispose();
+  });
+}
+""",encoding='utf-8')
+    module.write_text(dart,encoding='utf-8')
+    for path,source in pending.items():path.write_text(source,encoding='utf-8')
+    cat.write_text(contents,encoding='utf-8')
+    summary={'screens':sum(r['screen'] for r in rows),'cards':sum(r['card'] for r in rows),'files':rows,'limits':['Ordinary Widget expression sites only','No individual visual approval or explicit custom painter redesign implied']}
+    (project/'NATIVE-SCREEN-SURFACE-AUDIT.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
+    print('Studio native surfaces:',summary['screens'],'actual Scaffold sites;',summary['cards'],'actual Card sites.')
+
+_screen_surfaces()
