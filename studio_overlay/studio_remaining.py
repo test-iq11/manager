@@ -4250,3 +4250,140 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: native custom button variants preserve their actual callbacks and disabled state.')
+
+# Phase 4: validated batch style transactions, preserving native callbacks.
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"""  void setStyle(String id,Map<String,dynamic> style){
+    if(!editable)throw StateError('المعاينة للقراءة فقط');
+    if(!RegExp""","""  void setStyle(String id,Map<String,dynamic> style)=>setStyles({id:style});
+  void _validateStyle(String id,Map<String,dynamic> style){
+    if(!RegExp""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"""    final next=snapshot;
+    if(style.isEmpty){next.remove(id);}else{next[id]=_copy(style);}
+    if(next.length>600)throw const FormatException('بلغت المسودة حد العناصر');
+    if(jsonEncode(next)==jsonEncode(_styles))return;
+    final previous=snapshot;_commit(next);_undo.add(previous);if(_undo.length>100)_undo.removeAt(0);_redo.clear();notifyListeners();
+  }""","""  }
+  bool hasStyle(String id)=>_styles.containsKey(id);
+  void setStyles(Map<String,Map<String,dynamic>> changes){
+    if(!editable)throw StateError('المعاينة للقراءة فقط');
+    if(changes.length>600)throw const FormatException('حدد ٦٠٠ عنصر أو أقل في العملية الواحدة');
+    if(changes.isEmpty)return;
+    final next=snapshot;
+    for(final entry in changes.entries){
+      _validateStyle(entry.key,entry.value);
+      if(entry.value.isEmpty){next.remove(entry.key);}else{next[entry.key]=_copy(entry.value);}
+    }
+    if(next.length>600)throw const FormatException('بلغت المسودة حد العناصر');
+    if(jsonEncode(next)==jsonEncode(_styles))return;
+    final previous=snapshot;
+    _commit(next);
+    _undo.add(previous);if(_undo.length>100)_undo.removeAt(0);
+    _redo.clear();notifyListeners();
+  }
+  void applyVisualTo(Iterable<String> ids,{required bool reset}){
+    if(!reset&&!canPaste)throw StateError('انسخ مظهر عنصر أولاً');
+    final changes=<String,Map<String,dynamic>>{};
+    for(final id in ids.toSet()){
+      final existing=style(id);
+      changes[id]=reset?{if(existing.containsKey('destination'))'destination':existing['destination'],if(existing.containsKey('actions'))'actions':existing['actions']}:pasteVisual(existing);
+    }
+    setStyles(changes);
+  }""")
+p=root/'lib/native_preview/native_section.dart'
+s=p.read_text(encoding='utf-8')
+start=s.index('  Future<void> elementIndex()async{')
+end=s.index('  Future<Widget> buildNative()async{',start)
+assert 1000<end-start<8000,'Phase 4 element index source changed'
+s=s[:start]+"""  Future<void> elementIndex()async{
+    final observed={for(final e in editor.observed.where((e)=>e.id.startsWith('native/${widget.scope}/')))e.id:e};
+    final entries=<String,NativeElement>{
+      for(final site in nativeSiteCatalog.entries.where((e)=>e.key.startsWith('native/${widget.scope}/')))
+        site.key:NativeElement(id:site.key,title:site.value,child:const SizedBox.shrink(),redirectable:nativeRedirectableSites.contains(site.key)),
+      ...observed,
+    };
+    final indexed=entries.values.toList()..sort((a,b)=>a.title.compareTo(b.title));
+    final terms={for(final e in indexed)e.id:'${e.title} ${e.id}'.toLowerCase()};
+    var query='',filter='all',error='';
+    final chosen=<String>{};
+    final selected=await showDialog<NativeElement>(context:context,builder:(dialog)=>StatefulBuilder(builder:(context,refresh){
+      final needle=query.trim().toLowerCase();
+      final filtered=indexed.where((e)=>terms[e.id]!.contains(needle)&&(filter=='all'||filter=='modified'&&editor.hasStyle(e.id)||filter=='observed'&&observed.containsKey(e.id))).toList();
+      void selectVisible(){
+        refresh((){
+          if(filtered.isNotEmpty&&filtered.every((e)=>chosen.contains(e.id))){
+            chosen.removeAll(filtered.map((e)=>e.id));
+          }else{
+            chosen.addAll(filtered.map((e)=>e.id));
+          }
+        });
+      }
+      Future<void> apply(bool reset)async{
+        if(chosen.isEmpty)return;
+        final approved=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(
+          title:Text(reset?'استعادة المظهر الأصلي':'لصق المظهر المحدد'),
+          content:Text('تطبيق على ${chosen.length} عنصر. تبقى الوظائف والوجهات والإجراءات الأصلية أو المخصصة دون تغيير. يمكن التراجع عن العملية دفعة واحدة.'),
+          actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('تطبيق'))]));
+        if(approved!=true||!context.mounted)return;
+        try{
+          editor.applyVisualTo(chosen,reset:reset);
+          refresh((){error='تم تطبيق المظهر على العناصر المحددة';chosen.clear();});
+        }catch(e){refresh(()=>error=e.toString());}
+      }
+      return AlertDialog(title:Text('فهرس عناصر القسم • ${entries.length}'),content:SizedBox(width:560,height:470,child:Column(children:[
+        TextField(decoration:const InputDecoration(labelText:'البحث بالعنصر أو ملف المصدر',prefixIcon:Icon(Icons.search)),onChanged:(v)=>refresh(()=>query=v)),
+        Wrap(spacing:5,children:[
+          for(final e in const {'all':'الكل','modified':'المعدلة','observed':'ظهرت أثناء المعاينة'}.entries)
+            ChoiceChip(label:Text(e.value),selected:filter==e.key,onSelected:(_)=>refresh(()=>filter=e.key)),
+        ]),
+        Row(children:[Expanded(child:Text('النتائج: ${filtered.length} • المحدد: ${chosen.length}',maxLines:2)),TextButton(onPressed:filtered.isEmpty?null:selectVisible,child:const Text('تحديد النتائج'))]),
+        if(error.isNotEmpty)Text(error,maxLines:2,overflow:TextOverflow.ellipsis),
+        Expanded(child:filtered.isEmpty?const Center(child:Text('لا توجد عناصر مطابقة')):ListView.builder(itemCount:filtered.length,itemBuilder:(c,i){
+          final e=filtered[i];
+          return Card(child:ListTile(
+            leading:Checkbox(value:chosen.contains(e.id),onChanged:(v)=>refresh((){if(v==true){chosen.add(e.id);}else{chosen.remove(e.id);}})),
+            title:Text(e.title,maxLines:2,overflow:TextOverflow.ellipsis),
+            subtitle:Text(editor.hasStyle(e.id)?'معدل • ${e.id}':e.id,maxLines:2,overflow:TextOverflow.ellipsis),
+            trailing:IconButton(tooltip:'نسخ مظهر هذا العنصر',onPressed:editor.hasStyle(e.id)?()=>refresh((){editor.copyVisual(editor.style(e.id));error='تم نسخ المظهر فقط';}):null,icon:const Icon(Icons.copy_outlined)),
+            onTap:()=>Navigator.pop(dialog,e)));
+        })),
+        Wrap(spacing:6,children:[
+          OutlinedButton.icon(onPressed:chosen.isNotEmpty&&editor.canPaste?()=>apply(false):null,icon:const Icon(Icons.paste),label:const Text('لصق على المحدد')),
+          OutlinedButton.icon(onPressed:chosen.isNotEmpty?()=>apply(true):null,icon:const Icon(Icons.restore),label:const Text('استعادة المحدد')),
+          TextButton(onPressed:chosen.isEmpty?null:()=>refresh(()=>chosen.clear()),child:const Text('إلغاء التحديد')),
+        ]),
+      ])),actions:[TextButton(onPressed:()=>Navigator.pop(dialog),child:const Text('إغلاق'))]);
+    }));
+    if(selected!=null&&mounted)await selected.edit(context,editor);
+  }
+"""+s[end:]
+p.write_text(s,encoding='utf-8')
+(root/'test/native_bulk_style_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_cards/native_element.dart';
+void main(){
+ test('batch appearance is atomic, preserves routes and supports single undo',(){
+   const a='native/records/a',b='native/records/b';
+   var writes=0;
+   final c=NativeElementController({a:{'radius':8,'destination':'records/0'},b:{'radius':10}},routes:{'records/0':'سجل'},onChanged:(_)=>writes++);
+   c.copyVisual({'radius':22,'foreground':'#356BD3'});
+   c.applyVisualTo([a,b,a],reset:false);
+   expect(writes,1);
+   expect(c.style(a),{'radius':22,'foreground':'#356BD3','destination':'records/0'});
+   expect(c.style(b),{'radius':22,'foreground':'#356BD3'});
+   expect(()=>c.setStyles({a:{'radius':4},b:{'radius':100}}),throwsFormatException);
+   expect(writes,1);expect(c.style(a)['radius'],22);
+   c.history(false);expect(c.style(a)['radius'],8);expect(c.style(b)['radius'],10);
+   c.history(true);expect(c.style(b)['radius'],22);
+   c.applyVisualTo([a,b],reset:true);
+   expect(c.style(a),{'destination':'records/0'});
+   expect(c.style(b),isEmpty);
+   c.dispose();
+ });
+ test('batch rejected by owner does not change previous state or history',(){
+   final c=NativeElementController({},onChanged:(_)=>throw const FormatException('rejected'));
+   expect(()=>c.setStyles({'native/records/a':{'radius':12},'native/records/b':{'radius':14}}),throwsFormatException);
+   expect(c.snapshot,isEmpty);expect(c.canUndo,false);
+   c.dispose();
+ });
+}
+""",encoding='utf-8')
+print('Studio phase 4: searchable multi-selection and atomic visual transactions integrated.')
