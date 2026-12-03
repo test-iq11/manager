@@ -690,3 +690,202 @@ void main(){
     print('Studio: independent native visibility with mounted field preservation and exported surface inventory.')
 
 _element_visibility()
+
+# Real native sibling layout ordering and drawing surfaces. Fixed structural
+# widgets retain their positions; never move a field into a different parent.
+def _native_layout_order():
+    import ast,re,collections
+    tree=ast.parse((overlay/'phase_one_source.py').read_text(encoding='utf-8'))
+    ns={'re':re,'json':json}
+    exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {'mask','close','scope_for','quote'}],type_ignores=[]),'layout-scanner','exec'),ns)
+    mask,close,scope_for,quote=(ns[k] for k in ('mask','close','scope_for','quote'))
+    module=project/'preview_modules/card_settings/lib/native_element.dart'
+    dart=module.read_text(encoding='utf-8')
+    def rep(a,b):
+        nonlocal dart
+        if dart.count(a)!=1:raise SystemExit('Layout anchor mismatch: '+a[:100])
+        dart=dart.replace(a,b,1)
+    rep("      }else if(entry.key=='hidden'){","""      }else if(entry.key=='order'){
+        if(value is! int||value< -100||value>100||id.contains('/screen/'))throw const FormatException('ترتيب غير صالح');
+      }else if(entry.key=='hidden'){""")
+    rep("..remove('destination')..remove('actions')..remove('hidden');","..remove('destination')..remove('actions')..remove('hidden')..remove('order');")
+    rep("if(existing.containsKey('hidden'))'hidden':existing['hidden']};","if(existing.containsKey('hidden'))'hidden':existing['hidden'],if(existing.containsKey('order'))'order':existing['order']};")
+    rep("        if(!id.contains('/screen/'))SwitchListTile(","""        if(!id.contains('/screen/'))...[
+          number('order','أولوية الترتيب بين العناصر المتجاورة',-100,100,0),
+          const Text('الرقم الأصغر يظهر أولاً داخل المجموعة المتجاورة القابلة للترتيب. لا ينقل العنصر خارج النموذج الأصلي.'),
+        ],
+        if(!id.contains('/screen/'))SwitchListTile(""")
+    dart+="""
+
+/// Order contiguous, uniquely registered siblings without moving other layout
+/// children (Expanded, separators, headings, validation messages) or records.
+class NativeSiblingOrder{
+  static String? id(Widget w)=>w is NativeElement?w.id:w is NativeScreenSurface&&!w.screen?w.id:null;
+  static List<Widget> arrange(List<Widget> children,NativeElementController? controller){
+    if(controller==null)return children;
+    final counts=<String,int>{};
+    for(final w in children){final k=id(w);if(k!=null)counts[k]=(counts[k]??0)+1;}
+    bool eligible(Widget w){final k=id(w);return k!=null&&counts[k]==1;}
+    final out=<Widget>[];
+    for(var start=0;start<children.length;){
+      if(!eligible(children[start])){out.add(children[start++]);continue;}
+      var end=start+1;
+      while(end<children.length&&eligible(children[end])){end++;}
+      final run=<({Widget child,int index,int order})>[
+        for(var i=start;i<end;i++)(child:children[i],index:i,order:(controller.style(id(children[i])!)['order'] as int?)??0)
+      ];
+      run.sort((a,b){final c=a.order.compareTo(b.order);return c==0?a.index.compareTo(b.index):c;});
+      for(final entry in run){
+        out.add(KeyedSubtree(key:ValueKey('native-sibling-'+id(entry.child)!),child:entry.child));
+      }
+      start=end;
+    }
+    return out;
+  }
+}
+
+class NativeOrderedColumn extends StatelessWidget {
+  const NativeOrderedColumn({super.key,this.mainAxisAlignment=MainAxisAlignment.start,this.mainAxisSize=MainAxisSize.max,this.crossAxisAlignment=CrossAxisAlignment.center,this.textDirection,this.verticalDirection=VerticalDirection.down,this.textBaseline,this.spacing=0,this.children=const <Widget>[]});
+  final MainAxisAlignment mainAxisAlignment;
+  final MainAxisSize mainAxisSize;
+  final CrossAxisAlignment crossAxisAlignment;
+  final TextDirection? textDirection;
+  final VerticalDirection verticalDirection;
+  final TextBaseline? textBaseline;
+  final double spacing;
+  final List<Widget> children;
+  @override Widget build(BuildContext context)=>Column(mainAxisAlignment:mainAxisAlignment,mainAxisSize:mainAxisSize,crossAxisAlignment:crossAxisAlignment,textDirection:textDirection,verticalDirection:verticalDirection,textBaseline:textBaseline,spacing:spacing,children:NativeSiblingOrder.arrange(children,NativeElementScope.of(context)));
+}
+class NativeOrderedRow extends StatelessWidget {
+  const NativeOrderedRow({super.key,this.mainAxisAlignment=MainAxisAlignment.start,this.mainAxisSize=MainAxisSize.max,this.crossAxisAlignment=CrossAxisAlignment.center,this.textDirection,this.verticalDirection=VerticalDirection.down,this.textBaseline,this.spacing=0,this.children=const <Widget>[]});
+  final MainAxisAlignment mainAxisAlignment;
+  final MainAxisSize mainAxisSize;
+  final CrossAxisAlignment crossAxisAlignment;
+  final TextDirection? textDirection;
+  final VerticalDirection verticalDirection;
+  final TextBaseline? textBaseline;
+  final double spacing;
+  final List<Widget> children;
+  @override Widget build(BuildContext context)=>Row(mainAxisAlignment:mainAxisAlignment,mainAxisSize:mainAxisSize,crossAxisAlignment:crossAxisAlignment,textDirection:textDirection,verticalDirection:verticalDirection,textBaseline:textBaseline,spacing:spacing,children:NativeSiblingOrder.arrange(children,NativeElementScope.of(context)));
+}
+class NativeOrderedWrap extends StatelessWidget {
+  const NativeOrderedWrap({super.key,this.direction=Axis.horizontal,this.alignment=WrapAlignment.start,this.spacing=0,this.runAlignment=WrapAlignment.start,this.runSpacing=0,this.crossAxisAlignment=WrapCrossAlignment.start,this.textDirection,this.verticalDirection=VerticalDirection.down,this.clipBehavior=Clip.none,this.children=const <Widget>[]});
+  final Axis direction;
+  final WrapAlignment alignment,runAlignment;
+  final double spacing,runSpacing;
+  final WrapCrossAlignment crossAxisAlignment;
+  final TextDirection? textDirection;
+  final VerticalDirection verticalDirection;
+  final Clip clipBehavior;
+  final List<Widget> children;
+  @override Widget build(BuildContext context)=>Wrap(direction:direction,alignment:alignment,spacing:spacing,runAlignment:runAlignment,runSpacing:runSpacing,crossAxisAlignment:crossAxisAlignment,textDirection:textDirection,verticalDirection:verticalDirection,clipBehavior:clipBehavior,children:NativeSiblingOrder.arrange(children,NativeElementScope.of(context)));
+}
+"""
+    design_path=project/'lib/appearance_design.dart'
+    design=design_path.read_text(encoding='utf-8')
+    anchor="||value.containsKey('hidden'))){"
+    assert design.count(anchor)==1,'Layout draft validation changed'
+    design=design.replace(anchor,"||value.containsKey('hidden')||value.containsKey('order'))){\n      if(value.containsKey('order')&&(value['order'] is! int||value['order']< -100||value['order']>100||e.key.toString().contains('/screen/')))throw const FormatException('ترتيب غير صالح');",1)
+    anchor="..remove('destination')..remove('actions')..remove('hidden');"
+    assert design.count(anchor)==1,'Layout draft property extraction changed'
+    design=design.replace(anchor,"..remove('destination')..remove('actions')..remove('hidden')..remove('order');",1)
+    # Only wrap plain expression positions and avoid touching typed constructor
+    # references. Existing screen/controller registration remains unchanged.
+    draw=re.compile(r'(?P<prefix>\breturn\s+|=>\s*|\b(?:child|body):\s*)(?P<const>const\s+)?(?P<kind>CustomPaint)\s*\(')
+    layout=re.compile(r'(?P<prefix>\breturn\s+|=>\s*|\b(?:child|body|home):\s*)(?:const\s+)?(?P<kind>Column|Row|Wrap)\s*\(')
+    inner=re.compile(r'\b(?:NativeElement|NativeScreenSurface)\s*\(')
+    roots=[project/'lib/native_preview',project/'preview_modules/sajli/lib',project/'preview_modules/library/lib/user']
+    sites={};report=[];pending={}
+    for folder in roots:
+        for p in sorted(folder.rglob('*.dart')):
+            name=p.relative_to(project).as_posix()
+            scope=scope_for(name)
+            if not scope:continue
+            source=p.read_text(encoding='utf-8');masked=mask(source);edits=[];seen=collections.Counter()
+            draws=0;layouts=0
+            for m in draw.finditer(masked):
+                start=m.start('const') if m.group('const') else m.start('kind')
+                end=close(masked,m.end()-1)
+                prior=masked[max(0,m.start()-180):m.start()]
+                if re.search(r'\bCustomPaint\s+\w+\s*\([^{};]*\)\s*(?:\{\s*)?$',prior):continue
+                key=hashlib.sha256((name+'\0'+re.sub(r'\s+','',source[start:end])).encode()).hexdigest()[:16]
+                seen[key]+=1
+                site='native/'+scope+'/drawing/'+key+('/'+str(seen[key]) if seen[key]>1 else '')
+                title='سطح الرسم الأصلي · '+p.name+':'+str(source.count('\n',0,start)+1)
+                sites[site]=title
+                prefix=('const ' if m.group('const') else '')+'NativeScreenSurface(id:'+quote(site)+',title:'+quote(title)+',screen:false,child:'
+                edits.extend([(start,start,prefix),(end,end,')')]);draws+=1
+            for m in layout.finditer(masked):
+                start=m.start('kind');end=close(masked,m.end()-1)
+                prior=masked[max(0,m.start()-180):m.start()]
+                if re.search(r'\b(?:Column|Row|Wrap)\s+\w+\s*\([^{};]*\)\s*(?:\{\s*)?$',prior):continue
+                # Only replace containers having registered descendants.
+                if not inner.search(masked[m.end():end]):continue
+                edits.append((start,m.end('kind'),'NativeOrdered'+m.group('kind')));layouts+=1
+            if not edits:continue
+            for a,b,fragment in sorted(edits,key=lambda x:x[0],reverse=True):source=source[:a]+fragment+source[b:]
+            if "import 'package:madrasati_cards/native_element.dart';" not in source and not re.search(r'^\s*part of\b',source,re.M):
+                anchor="import 'package:flutter/material.dart';"
+                if source.count(anchor)!=1:raise SystemExit('Layout import '+name)
+                source=source.replace(anchor,anchor+"\nimport 'package:madrasati_cards/native_element.dart';",1)
+            pending[p]=source;report.append({'source':name,'scope':scope,'layouts':layouts,'drawings':draws})
+    cat=project/'lib/native_preview/native_site_catalog.dart'
+    source=cat.read_text(encoding='utf-8')
+    anchor='};\nconst nativeRedirectableSites'
+    assert source.count(anchor)==1
+    source=source.replace(anchor,''.join('  '+quote(k)+':'+quote(v)+',\n' for k,v in sorted(sites.items()))+anchor,1)
+    t=project/'test/native_sibling_order_test.dart'
+    t.write_text("""import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_cards/native_element.dart';
+import '../lib/appearance_design.dart';
+void main(){
+ test('stable order preserves separators, duplicates, and original callbacks',(){
+   final c=NativeElementController({},onChanged:(v)=>AppearanceDesign.readElements(v));
+   const a='native/records/a',b='native/records/b',d='native/records/d';
+   const one=NativeElement(id:a,title:'الأول',child:Text('أ'));
+   const two=NativeElement(id:b,title:'الثاني',child:Text('ب'));
+   const dup=NativeElement(id:d,title:'مكرر',child:Text('د'));
+   const separator=SizedBox(height:1);
+   c.setStyle(b,{'order':-5});
+   final out=NativeSiblingOrder.arrange([one,two,separator,dup,dup],c);
+   expect((out[0] as KeyedSubtree).child,same(two));
+   expect((out[1] as KeyedSubtree).child,same(one));
+   expect(out[2],same(separator));expect(out[3],same(dup));expect(out[4],same(dup));
+   expect(()=>c.setStyle(a,{'order':101}),throwsFormatException);
+   c.copyVisual(c.style(b));expect(c.pasteVisual({}).containsKey('order'),false);
+   c.dispose();
+ });
+ testWidgets('reorder actual fields without replacing entered text or State',(t)async{
+   final c=NativeElementController({},onChanged:(_){});
+   const a='native/records/a',b='native/records/b';
+   await t.pumpWidget(MaterialApp(home:NativeElementScope(controller:c,child:Scaffold(body:NativeOrderedColumn(children:[
+     NativeElement(id:a,title:'الأول',longPress:false,child:TextFormField(key:const ValueKey('a'),initialValue:'أ')),
+     NativeElement(id:b,title:'الثاني',longPress:false,child:TextFormField(key:const ValueKey('b'),initialValue:'ب')),
+   ])))));
+   final first=find.byKey(const ValueKey('a')),second=find.byKey(const ValueKey('b'));
+   await t.enterText(first,'قيمة لم تحفظ');
+   final state=t.state(first);
+   expect(t.getTopLeft(first).dy,lessThan(t.getTopLeft(second).dy));
+   c.setStyle(b,{'order':-1});await t.pumpAndSettle();
+   expect(t.getTopLeft(second).dy,lessThan(t.getTopLeft(first).dy));
+   expect(t.state(first),same(state));
+   expect(t.widget<EditableText>(find.descendant(of:first,matching:find.byType(EditableText))).controller.text,'قيمة لم تحفظ');
+   c.history(false);await t.pumpAndSettle();
+   expect(t.state(first),same(state));expect(t.getTopLeft(first).dy,lessThan(t.getTopLeft(second).dy));
+   expect(t.takeException(),isNull);
+   await t.pumpWidget(const SizedBox.shrink());c.dispose();
+ });
+}
+""",encoding='utf-8')
+    module.write_text(dart,encoding='utf-8')
+    design_path.write_text(design,encoding='utf-8')
+    cat.write_text(source,encoding='utf-8')
+    for p,s in pending.items():p.write_text(s,encoding='utf-8')
+    summary={'layouts':sum(r['layouts'] for r in report),'drawings':sum(r['drawings'] for r in report),'files':report,'limits':['Only contiguous unique registered siblings; no unrestricted cross-parent positioning','Drawing surface controls do not rewrite painter algorithms']}
+    path=project/'build/studio-visual-audit/native-layout-inventory.json'
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
+    print('Studio layout:',summary['layouts'],'source layouts;',summary['drawings'],'drawing surfaces.')
+
+_native_layout_order()
