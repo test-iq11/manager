@@ -2684,3 +2684,181 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: ordered confirm/message/native-action sequences connected to original controls and local draft validation.')
+
+
+# User-defined question types composed from original, printable editor
+# elements. Each inserted question receives fresh IDs; existing exams never
+# change when a preset is edited. No second question editor or fake action.
+(root/'lib/question_type_policy.dart').write_text("""import 'dart:convert';
+
+class QuestionTypePolicy{
+  static const kinds=['نص حر','خيارات متعددة','صح أو خطأ','مطابقة','تعريف','مثال محلول'];
+  static List<Map<String,dynamic>> read(Object? raw){
+    if(raw==null)return [];
+    if(raw is! List||raw.length>30)throw const FormatException('أنواع الأسئلة غير صالحة');
+    final rows=(jsonDecode(jsonEncode(raw)) as List).cast<Map<String,dynamic>>();
+    final ids=<String>{},names=<String>{};
+    for(final r in rows){
+      if(!const {'id','name','kind','prompt','mark','branches','branchMark','required','lines','layout','language','options','second','correct','answer','term','solution'}.containsAll(r.keys)||r.length!=17)throw const FormatException('خصائص نوع سؤال غير معروفة');
+      for(final e in const {'id':80,'name':80,'prompt':1000,'options':1500,'second':1500,'correct':80,'answer':1000,'term':120,'solution':1500}.entries){
+        final v=r[e.key];if(v is! String||v.length>e.value)throw const FormatException('نص نوع سؤال غير صالح');
+      }
+      if(!RegExp(r'^preset_[a-z0-9_]{1,70}$').hasMatch(r['id'] as String)||!ids.add(r['id'] as String)||!(r['name'] as String).trim().isNotEmpty||!names.add((r['name'] as String).trim()))throw const FormatException('اسم أو معرف نوع سؤال مكرر');
+      for(final e in const {'mark':1000,'branches':8,'branchMark':1000,'required':8,'lines':12}.entries){
+        final v=r[e.key];if(v is! int||v<0||v>e.value)throw const FormatException('عدد أو درجة خارج الحدود');
+      }
+      if((r['required'] as int)>(r['branches'] as int)||!kinds.contains(r['kind'])||!['كل نقطة بسطر','متسلسلة داخل السطر'].contains(r['layout'])||!['عربي','English'].contains(r['language']))throw const FormatException('هيكل نوع السؤال غير صالح');
+      final opts=(r['options'] as String).split('\\n').where((s)=>s.trim().isNotEmpty).toList();
+      final second=(r['second'] as String).split('\\n').where((s)=>s.trim().isNotEmpty).toList();
+      if(r['kind']=='خيارات متعددة'&&(opts.length<2||opts.length>12||r['correct']!=''&&!(int.tryParse(r['correct'] as String)!=null&&int.parse(r['correct'] as String)>=1&&int.parse(r['correct'] as String)<=opts.length)))throw const FormatException('حدد من خيارين إلى ١٢ ورقم الإجابة الصحيح');
+      if(r['kind']=='مطابقة'&&(opts.length<2||opts.length>12||opts.length!=second.length))throw const FormatException('عمودا المطابقة يجب أن يتساويا في العدد');
+      if(r['kind']=='صح أو خطأ'&&!['','صح','خطأ'].contains(r['correct']))throw const FormatException('إجابة صح أو خطأ غير صالحة');
+    }
+    return rows;
+  }
+  static Map<String,dynamic> blank(String id)=>{'id':id,'name':'','kind':'نص حر','prompt':'','mark':10,'branches':0,'branchMark':5,'required':0,'lines':0,'layout':'كل نقطة بسطر','language':'عربي','options':'','second':'','correct':'','answer':'','term':'','solution':''};
+}
+""",encoding='utf-8')
+(root/'lib/question_type_editor.dart').write_text("""import 'package:flutter/material.dart';
+import 'question_type_policy.dart';
+
+class QuestionTypeEditor extends StatefulWidget{
+  const QuestionTypeEditor({super.key,required this.initial});
+  final Object? initial;
+  @override State<QuestionTypeEditor> createState()=>_QuestionTypeEditorState();
+}
+class _QuestionTypeEditorState extends State<QuestionTypeEditor>{
+  late List<Map<String,dynamic>> rows=QuestionTypePolicy.read(widget.initial);
+  String error='';
+  String nextId(){for(var i=1;;i++){final id='preset_$i';if(!rows.any((r)=>r['id']==id))return id;}}
+  Future<void> edit([Map<String,dynamic>? previous])async{
+    final draft=Map<String,dynamic>.of(previous??QuestionTypePolicy.blank(nextId()));
+    final result=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>QuestionTypeDetail(initial:draft)));
+    if(result==null||!mounted)return;
+    try{
+      final next=[for(final r in rows)if(r['id']!=result['id'])r,result];
+      final checked=QuestionTypePolicy.read(next);
+      setState((){rows=checked;error='';});
+    }catch(e){setState(()=>error=e.toString());}
+  }
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('أنواع الأسئلة المخصصة')),body:ListView(padding:const EdgeInsets.all(12),children:[
+    const Text('أنشئ نوعاً مبنياً من عناصر أسئلتي الأصلية. يظهر النوع في زر إضافة سؤال، وتستطيع تعديل كل عنصر بعد الإدراج. لا تتغير أوراقك السابقة.'),
+    if(rows.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('لا توجد أنواع مخصصة؛ يمكنك إنشاء أول نوع.')),
+    for(final r in rows)Card(child:ListTile(leading:CircleAvatar(backgroundColor:const Color(0xff8056c5),child:const Icon(Icons.quiz_outlined,color:Colors.white)),title:Text(r['name'] as String),subtitle:Text(r['kind'].toString()+' • '+r['branches'].toString()+' فروع'),onTap:()=>edit(r),trailing:IconButton(tooltip:'حذف تعريف النوع',icon:const Icon(Icons.delete_outline),onPressed:()async{final yes=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('حذف تعريف النوع فقط؟'),content:const Text('لن تتغير الأسئلة التي أُنشئت سابقاً.'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('حذف'))]));if(yes==true&&mounted)setState(()=>rows.remove(r));}))),
+    FilledButton.tonalIcon(onPressed:rows.length<30?()=>edit():null,icon:const Icon(Icons.add),label:const Text('إنشاء نوع سؤال')),
+    if(error.isNotEmpty)Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+  ]),bottomNavigationBar:SafeArea(child:Padding(padding:const EdgeInsets.all(12),child:FilledButton.icon(onPressed:()=>Navigator.pop(context,QuestionTypePolicy.read(rows)),icon:const Icon(Icons.save),label:const Text('حفظ الأنواع في المسودة')))));
+}
+class QuestionTypeDetail extends StatefulWidget{
+  const QuestionTypeDetail({super.key,required this.initial});
+  final Map<String,dynamic> initial;
+  @override State<QuestionTypeDetail> createState()=>_QuestionTypeDetailState();
+}
+class _QuestionTypeDetailState extends State<QuestionTypeDetail>{
+  late final data=Map<String,dynamic>.of(widget.initial);
+  String error='';
+  Widget text(String k,String label,int limit,{int lines=1})=>TextFormField(key:ValueKey(k),initialValue:data[k] as String,maxLength:limit,maxLines:lines,decoration:InputDecoration(labelText:label),onChanged:(v)=>data[k]=v);
+  Widget pick(String k,String label,List<String> values)=>DropdownButtonFormField<String>(key:ValueKey(k),initialValue:data[k] as String,decoration:InputDecoration(labelText:label),isExpanded:true,items:[for(final v in values)DropdownMenuItem(value:v,child:Text(v.isEmpty?'بلا تحديد':v))],onChanged:(v){if(v!=null)setState(()=>data[k]=v);});
+  Widget number(String k,String label,int max)=>DropdownButtonFormField<int>(key:ValueKey(k+'-'+max.toString()),initialValue:data[k] as int,decoration:InputDecoration(labelText:label),items:[for(var i=0;i<=max;i++)DropdownMenuItem(value:i,child:Text(i.toString()))],onChanged:(v){if(v!=null)setState((){data[k]=v;if(k=='branches'&&(data['required'] as int)>v)data['required']=0;});});
+  Widget mark(String k,String label)=>TextFormField(initialValue:data[k].toString(),keyboardType:TextInputType.number,decoration:InputDecoration(labelText:label),onChanged:(v)=>data[k]=int.tryParse(v)??-1);
+  void save(){try{Navigator.pop(context,QuestionTypePolicy.read([data]).single);}catch(e){setState(()=>error=e.toString());}}
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('بناء نوع سؤال')),body:ListView(padding:const EdgeInsets.all(14),children:[
+    Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(children:[text('name','اسم النوع',80),pick('kind','المكوّن الأصلي',QuestionTypePolicy.kinds),text('prompt','تعليمات أو نص افتراضي',1000,lines:3),pick('language','اللغة',['عربي','English'])]))),
+    Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(children:[
+      mark('mark','درجة السؤال'),number('branches','عدد الفروع',8),
+      if((data['branches'] as int)>0)...[mark('branchMark','درجة كل فرع'),number('required','عدد الفروع المطلوبة (صفر = الكل)',data['branches'] as int),pick('layout','ترتيب الفروع',['كل نقطة بسطر','متسلسلة داخل السطر'])],
+      number('lines','أسطر الإجابة',12),
+    ]))),
+    Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(children:[
+      if(['خيارات متعددة','مطابقة'].contains(data['kind']))text('options','كل خيار أو عنصر في سطر',1500,lines:5),
+      if(data['kind']=='مطابقة')text('second','العمود الثاني',1500,lines:5),
+      if(data['kind']=='خيارات متعددة')text('correct','رقم الخيار الصحيح (اختياري)',80),
+      if(data['kind']=='صح أو خطأ')pick('correct','الإجابة',['','صح','خطأ']),
+      if(data['kind']=='تعريف')text('term','المصطلح',120),
+      if(data['kind']=='مثال محلول')text('solution','خطوات المثال',1500,lines:4),
+      text('answer','نموذج الإجابة المخفي في ورقة الطالب',1000,lines:4),
+    ]))),
+    if(error.isNotEmpty)Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+    FilledButton.icon(onPressed:save,icon:const Icon(Icons.check),label:const Text('اعتماد النوع')),
+  ]));
+}
+""",encoding='utf-8')
+canvas_patch('lib/local_functional.dart',"import 'native_preview/bell/domain.dart' as bell;","import 'native_preview/bell/domain.dart' as bell;\nimport 'question_type_policy.dart';")
+canvas_patch('lib/local_functional.dart',"keys([...questionDefaults.keys,...planDefaults.keys]);","keys([...questionDefaults.keys,...planDefaults.keys,'questionTypes']);if(map.containsKey('questionTypes'))map['questionTypes']=QuestionTypePolicy.read(map['questionTypes']);")
+canvas_patch('lib/local_functional.dart',"static Map<String,dynamic> examValues(Object? raw)=>read('questions',raw)..remove('mark')","static Map<String,dynamic> examValues(Object? raw)=>read('questions',raw)..remove('questionTypes')..remove('mark')")
+canvas_patch('lib/functional_workbench.dart',"import 'local_functional.dart';","import 'local_functional.dart';\nimport 'question_type_editor.dart';")
+canvas_patch('lib/functional_workbench.dart',"  Future<void> parameters()async{","""  Future<void> questionTypes()async{
+    final local=LocalFunctional.read('questions',draft[LocalFunctional.key]);
+    final next=await Navigator.of(context).push<List<Map<String,dynamic>>>(MaterialPageRoute(builder:(_)=>QuestionTypeEditor(initial:local['questionTypes'])));
+    if(next!=null&&mounted)setLocal({...local,'questionTypes':next});
+  }
+  Future<void> parameters()async{""")
+canvas_patch('lib/functional_workbench.dart',"      if(scope=='lists'||scope=='questions')entry(Icons.settings,","      if(scope=='questions')entry(Icons.quiz_outlined,'بناء أنواع الأسئلة','قوالب خاصة بفروع ودرجات وعناصر أصلية قابلة للطباعة',questionTypes),\n      if(scope=='lists'||scope=='questions')entry(Icons.settings,")
+canvas_patch('lib/native_preview/asilati/data.dart',"import '../../local_functional.dart';","import '../../local_functional.dart';\nimport '../../question_type_policy.dart';")
+canvas_patch('lib/native_preview/asilati/data.dart',"  Item newQuestion()=>question()..['mark']=LocalFunctional.read('questions',functional)['mark']??10;","""  List<Item> get questionTypes=>QuestionTypePolicy.read(LocalFunctional.read('questions',functional)['questionTypes']);
+  Item newQuestion()=>question()..['mark']=LocalFunctional.read('questions',functional)['mark']??10;
+  Item newQuestionFromType(String id){
+    final p=questionTypes.firstWhere((r)=>r['id']==id,orElse:()=>throw const FormatException('نوع السؤال غير متاح'));
+    Item node({required bool root}){
+      final q=question()..addAll({'mark':root?p['mark']:p['branchMark'],'language':p['language'],'layout':p['layout'],'answerLines':p['lines'],'answer':p['answer']});
+      final kind=p['kind'];
+      if(root&&(p['branches'] as int)>0){q['text']=p['prompt'];return q;}
+      if(kind=='نص حر'){q['text']=root?p['prompt']:'';}
+      else{
+        q['elements']=[{'id':uid(),'type':'text','kind':kind,'text':root?p['prompt']:'',
+          'options':p['options'],'second':p['second'],'correct':p['correct'],'answer':p['correct'],'term':p['term'],'solution':p['solution'],'layout':'كل عنصر بسطر'}];
+      }
+      return q;
+    }
+    final q=node(root:true);
+    q['presetId']=id;
+    if((p['branches'] as int)>0){
+      q['children']=[for(var i=0;i<(p['branches'] as int);i++)node(root:false)];
+      q['required']=p['required'];
+    }
+    return q;
+  }""")
+canvas_patch('lib/native_preview/asilati/exams.dart'," int editorTab=1;final collapsed=<String>{};",""" Future<void> addQuestion()async{
+   final types=widget.store.questionTypes;
+   if(types.isEmpty){setState((){checkpoint();qs.add(widget.store.newQuestion());});return;}
+   final id=await showDialog<String>(context:context,builder:(c)=>SimpleDialog(title:const Text('اختر نوع السؤال'),children:[
+     SimpleDialogOption(onPressed:()=>Navigator.pop(c,''),child:const Text('سؤال فارغ')),
+     for(final p in types)SimpleDialogOption(onPressed:()=>Navigator.pop(c,p['id'] as String),child:ListTile(leading:const Icon(Icons.quiz_outlined),title:Text(p['name'] as String),subtitle:Text(p['kind'] as String))),
+   ]));
+   if(id==null||!mounted)return;
+   setState((){checkpoint();qs.add(id.isEmpty?widget.store.newQuestion():widget.store.newQuestionFromType(id));});
+ }
+ int editorTab=1;final collapsed=<String>{};""")
+canvas_patch('lib/native_preview/asilati/exams.dart',"action('إضافة سؤال',Icons.add,()=>setState((){checkpoint();qs.add(widget.store.newQuestion());}))","action('إضافة سؤال',Icons.add,addQuestion)")
+(root/'test/question_type_policy_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import '../lib/question_type_policy.dart';
+import '../lib/local_functional.dart';
+import '../lib/native_preview/asilati/data.dart';
+
+void main(){
+ test('custom types produce editable native questions, fresh IDs and correct branch marks',(){
+   final p=QuestionTypePolicy.blank('preset_one')..addAll({'name':'اختر','kind':'خيارات متعددة','prompt':'اختر الجواب','options':'أ\\nب','correct':'2','branches':3,'required':2,'branchMark':4});
+   final store=Store.memory(functional:{'questionTypes':[p]});
+   final q=store.newQuestionFromType('preset_one'),q2=store.newQuestionFromType('preset_one');
+   expect(q['id'],isNot(q2['id']));expect(questionMark(q),8);
+   final children=items(q['children']);expect(children.length,3);
+   expect(children.map((c)=>c['id']).toSet().length,3);
+   final element=items(children.first['elements']).single;
+   expect(elementText(element),contains('ب'));
+   expect(elementText(element,answers:true),contains('الإجابة: 2'));
+   final exam=store.newExam()..['questions']=[q];
+   expect(Store.validate({...Store.empty(),'exams':[exam]})['exams'],isNotEmpty);
+   expect(LocalFunctional.examValues({'questionTypes':[p]}).containsKey('questionTypes'),false);
+   p['name']='نوع معدل';expect(q['text'],'اختر الجواب');
+ });
+ test('invalid type structure and duplicate names rejected',(){
+   final p=QuestionTypePolicy.blank('preset_one')..addAll({'name':'نوع','branches':1,'required':2});
+   expect(()=>QuestionTypePolicy.read([p]),throwsFormatException);
+   p['required']=1;
+   expect(()=>QuestionTypePolicy.read([p,{...p,'id':'preset_two'}]),throwsFormatException);
+   p['kind']='مطابقة';p['options']='أ\\nب';p['second']='ج';
+   expect(()=>QuestionTypePolicy.read([p]),throwsFormatException);
+ });
+}
+""",encoding='utf-8')
+print('Studio: configurable native Asilati question types, branch marks and original editor insertion integrated.')
