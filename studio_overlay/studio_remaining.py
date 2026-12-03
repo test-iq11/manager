@@ -852,3 +852,176 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
  });
  test('old profiles do not embed images silently'""")
 print('Studio: real Office canvas and structural export tests integrated.')
+
+
+# Navigation cleanup across all eight workspaces. Keep stable route identifiers
+# and native editor contracts; remove only redundant manager launch surfaces.
+# Function editors and preview execution must not be presented as the same thing.
+def nav_edit(name, fn):
+    f=root/name
+    old=f.read_text(encoding='utf-8')
+    new=fn(old)
+    assert new!=old, 'Navigation cleanup produced no change: '+name
+    f.write_text(new,encoding='utf-8')
+def nav_once(src,before,after):
+    assert src.count(before)==1,'Navigation anchor '+before[:100]
+    return src.replace(before,after,1)
+
+def functional_nav(src):
+    src=nav_once(src,"import 'native_actions.dart';","import 'tool_workbench.dart';")
+    src=nav_once(src,"import 'native_preview/native_section.dart';","")
+    src=nav_once(src,"  bool get dark=>Theme.of(context).brightness==Brightness.dark;\n","")
+    start=src.index('  Future<void> openNative(String? tool)async{')
+    end=src.index('  Widget entry(',start)
+    src=src[:start]+"""  Future<void> specialized(String id)async{
+    final result=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>ToolWorkbench(scope:scope,id:id,initial:controlCopy(draft),sections:sections,repo:widget.repo,branch:widget.branch,appearance:widget.appearance,showDisplay:false)));
+    if(result!=null&&mounted)setState((){draft..clear()..addAll(result);});
+  }
+"""+src[end:]
+    src=nav_once(src,"    final actions=NativeActions.targets.entries.where((e)=>e.key.startsWith('$scope/')&&NativeActions.enabled(e.key,draft));\n","")
+    src=nav_once(src,"      if(scope=='schedule')entry(Icons.calculate,'إعداد تجربة توزيع الحصص','المتطلبات والتأهيل والقيود والأولوية؛ تشغيل المحرك وحفظ المدخلات',laboratory),","""      if(scope=='schedule')entry(Icons.calculate,'مختبر توزيع الحصص','مدخل واحد للمتطلبات والتأهيل والقيود والتوزيع وحفظ معاملات التجربة',laboratory),
+      if(scope=='schedule')entry(Icons.fact_check_outlined,'مدقق التعارضات','اختبار التعارضات بالمحرك الأصلي ونتائج التدقيق، دون تكرار شاشة التوزيع',()=>specialized('6')),""")
+    src=nav_once(src,"'تحرير أوقات الحصص والتنبيه'","'محرر أوقات الجرس واختباره'")
+    src=nav_once(src,"      if(scope=='records')entry(Icons.calculate,", """      if(scope=='khattati')entry(Icons.manage_search,'قواعد البحث في الخطط','حقول البحث والمطابقة والتطبيع',()=>specialized('search')),
+      if(scope=='questions')entry(Icons.edit_calendar,'قواعد إعداد الخطط','معاملات إنشاء الخطة وتوزيع المواضيع',()=>specialized('plans')),
+      if(scope=='records')entry(Icons.calculate,""")
+    start=src.index("      const Divider(),Text('تشغيل واختبار الأدوات الأصلية'")
+    end=src.index("    ]),bottomNavigationBar:",start)
+    src=src[:start]+"""      const Divider(),
+      const Text('هذه الصفحة مخصصة للتحرير. فتح الشاشات الأصلية والأدوات التجريبية الأخرى يكون من معاينة القسم، وليس من بطاقات تشغيل مكررة هنا.'),
+"""+src[end:]
+    src=nav_once(src,"التشغيل أدناه تجربة معزولة، وليس تحكماً بتلك القواعد.","استخدم معاينة القسم للاختبار؛ لا نعرض أدوات تشغيل متكررة باسم محررات.")
+    return src
+nav_edit('lib/functional_workbench.dart',functional_nav)
+
+def tool_nav(src):
+    src=nav_once(src,"this.appearance=const {}});","this.appearance=const {},this.showDisplay=true});")
+    src=nav_once(src,"  final String scope,id,repo,branch;","  final String scope,id,repo,branch;\n  final bool showDisplay;")
+    src=nav_once(src,"StudioActionCard(title:'إعداد بيانات تجربة التوزيع',icon:Icons.calculate,accent:studioPalette[1],onTap:distribution),","")
+    src=nav_once(src,"if(native)StudioActionCard(title:'فتح الأداة الأصلية'","if(native&&route!='schedule/7')StudioActionCard(title:'فتح الأداة الأصلية'")
+    src=nav_once(src,"StudioActionCard(title:'خصائص عرض هذه الأداة فقط'","if(widget.showDisplay)StudioActionCard(title:'خصائص عرض هذه الأداة فقط'")
+    return src
+nav_edit('lib/tool_workbench.dart',tool_nav)
+
+# One route catalog for native execution. Preserve aliases for stored links
+# but don't present aliases, home routes or the same engine twice in the menu.
+def actions_nav(src):
+    return nav_once(src,"  static const local = <String,String>{","""  static List<String> distinctShortcuts(String scope,Map<String,dynamic> settings){
+    if(scope=='schedule'||scope=='notifications'||settings['native']==false)return const [];
+    final seen=<String>{},result=<String>[];
+    for(final id in targets.keys){
+      if(!id.startsWith('$scope/')||!enabled(id,settings))continue;
+      final destination=resolve(id);
+      if(['lists/0','khattati/home','records/4'].contains(destination))continue;
+      final canonical=destination=='lists/3:0'?'lists/1:1':destination;
+      if(seen.add(canonical))result.add(id);
+    }
+    return result;
+  }
+  static const local = <String,String>{""")
+nav_edit('lib/native_actions.dart',actions_nav)
+
+def section_nav(src):
+    # Keep all display properties and registered actions accessible via their
+    # single editor and a single native launcher, not a card per registry entry.
+    start=src.index('  Widget tools(Map<String,dynamic> settings) {')
+    end=src.index('  @override\n  Widget build(BuildContext context)',start)
+    src=src[:start]+"""  Widget tools(Map<String,dynamic> settings) {
+    final shortcuts=NativeActions.distinctShortcuts(scope,settings);
+    if(shortcuts.isEmpty)return const SizedBox.shrink();
+    return StudioActionCard(key:const ValueKey('native-shortcut-picker'),title:'فتح أداة أصلية مباشرة',subtitle:'اختر وجهة مختلفة من قائمة واحدة',icon:Icons.route_outlined,accent:studioAccent(scope),onTap:()async{
+      final id=await showDialog<String>(context:context,builder:(c)=>SimpleDialog(title:const Text('اختر الأداة الأصلية'),children:[for(final action in shortcuts)SimpleDialogOption(onPressed:()=>Navigator.pop(c,action),child:Text(NativeActions.targets[action]!))]));
+      if(id!=null&&mounted)openNative(id.split('/').last);
+    });
+  }
+"""+src[end:]
+    src=nav_once(src,"openFunctional:functionalWorkbench,initial:values","initial:values")
+    src=nav_once(src,"            if(scope=='schedule'||scope=='khattati')StudioTile(title:'القواعد',icon:Icons.rule,accent:studioPalette[1],onTap:editRules),\n","")
+    src=nav_once(src,"StudioTile(title:'الأدوات',icon:Icons.account_tree_outlined","StudioTile(title:'خصائص الأدوات',icon:Icons.account_tree_outlined")
+    src=nav_once(src,"subtitle:'إعداد المحركات والمحتوى واختبار الأثر'","subtitle:'محررات القواعد والإعدادات الفعلية'")
+    src=nav_once(src,"if(settings['native']!=false)StudioActionCard(key:const ValueKey('native-section-preview')","if(settings['native']!=false&&(!widget.allowEditing||!['schedule','notifications'].contains(scope)))StudioActionCard(key:const ValueKey('native-section-preview')")
+    src=nav_once(src,"title:scope=='schedule'||scope=='notifications'?'تجربة المحرك والأدوات الأصلية':'فتح شاشات القسم الأصلية'","title:scope=='schedule'||scope=='notifications'?'اختبار المحرك المحلي':'معاينة القسم الأصلي'")
+    # Route inventory remains comprehensive for auditing; display-only items
+    # open the single field editor instead of another generic workbench.
+    src=nav_once(src,"if(entry.display&&widget.allowEditing){await editOneTool(entry.id);}","""if(entry.display&&widget.allowEditing){
+      if(ToolWorkbench.specialized(entry.scope,entry.id)&&!['schedule/13','schedule/7'].contains(entry.key)){await editOneTool(entry.id);}
+      else if(['schedule/13','schedule/7','notifications/1'].contains(entry.key)){await functionalWorkbench();}
+      else{await editTools(entry.id);}
+    }""")
+    return src
+nav_edit('lib/section_preview.dart',section_nav)
+
+def studio_nav(src):
+    src=nav_once(src,"openFunctional:functionalWorkbench,initial:scope=='library'","initial:scope=='library'")
+    # These are already the exact same editors inside FunctionalWorkbench.
+    lines=src.splitlines(keepends=True)
+    labels=['إدارة محتويات الخطط','قيود التوزيع الفعلية','قواعد الجدولة والطباعة']
+    for label in labels:
+        assert sum(label in l for l in lines)==1,'Studio duplicated rule anchor '+label
+    src=''.join(l for l in lines if not any(label in l for label in labels))
+    src=nav_once(src,",if(scope=='library')FilledButton.icon(onPressed:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>CatalogEditor(repo:widget.repo,branch:widget.branch,token:widget.token))),icon:const Icon(Icons.menu_book_outlined),label:const Text('إدارة المراحل والصفوف والكتب'))","")
+    return src
+nav_edit('lib/studio.dart',studio_nav)
+
+# Keep the old visibility regression, but test the canonical controls screen
+# rather than requiring a redundant fake native tool tile in SectionPreview.
+def visibility_test(src):
+    src=nav_once(src,"import '../lib/section_preview.dart';","import '../lib/section_preview.dart';\nimport '../lib/section_control.dart';")
+    src=nav_once(src,"    expect(find.text('جدول تجريبي'),findsOneWidget);","""    expect(find.byKey(const ValueKey('native-section-preview')),findsOneWidget);
+    expect(find.byKey(const ValueKey('native-shortcut-picker')),findsNothing);
+    await tester.pumpWidget(MaterialApp(home:SectionControlEditor(scope:'schedule',initial:{'1':{'label':'جدول تجريبي'},'2':{'enabled':false}},initialId:'1',singleTool:true)));
+    expect(find.widgetWithText(TextFormField,'جدول تجريبي'),findsOneWidget);""")
+    return src
+nav_edit('test/section_preview_test.dart',visibility_test)
+(root/'test/unique_workspace_navigation_test.dart').write_text("""import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/functional_workbench.dart';
+import '../lib/function_config.dart';
+import '../lib/native_actions.dart';
+import '../lib/studio_cards.dart';
+import '../lib/native_preview/schedule_lab.dart';
+import '../lib/tool_workbench.dart';
+
+void main(){
+  test('native shortcut menus preserve unique registered destinations',(){
+    for(final scope in FunctionConfig.registry.keys){
+      final keys=NativeActions.distinctShortcuts(scope,{});
+      expect(keys.toSet().length,keys.length);
+      final destinations=keys.map(NativeActions.resolve).toSet();
+      expect(destinations.length,keys.length);
+      expect(keys.every((id)=>NativeActions.enabled(id,{})),true);
+      expect(NativeActions.distinctShortcuts(scope,{'native':false}),isEmpty);
+    }
+    expect(NativeActions.distinctShortcuts('schedule',{}),isEmpty);
+    expect(NativeActions.distinctShortcuts('notifications',{}),isEmpty);
+    expect(NativeActions.distinctShortcuts('lists',{}),isNot(contains('lists/3:0')));
+    expect(NativeActions.distinctShortcuts('lists',{'functions':{'1:0':{'enabled':false}}}),isNot(contains('lists/1:0')));
+  });
+  for(final scope in FunctionConfig.registry.keys){
+    testWidgets('functional workspace has unique editors, no duplicate launch cards: $scope',(t)async{
+      t.view.devicePixelRatio=1;t.view.physicalSize=const Size(400,1800);
+      addTearDown(t.view.resetPhysicalSize);addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(MaterialApp(home:FunctionalWorkbench(scope:scope,initial:const {},sections:const {})));
+      expect(find.text('فتح القسم الأصلي بالمسودة الحالية'),findsNothing);
+      expect(find.text('تشغيل واختبار الأدوات الأصلية'),findsNothing);
+      expect(find.textContaining('مسار تشغيل مسجل'),findsNothing);
+      final cards=t.widgetList<StudioActionCard>(find.byType(StudioActionCard)).map((c)=>c.title).toList();
+      expect(cards.toSet().length,cards.length);
+      if(scope=='schedule'){
+        expect(find.text('مختبر توزيع الحصص'),findsOneWidget);
+        expect(find.text('مدقق التعارضات'),findsOneWidget);
+        await t.tap(find.text('مدقق التعارضات'));await t.pumpAndSettle();
+        expect(find.byType(ToolWorkbench),findsOneWidget);
+        expect(find.text('فحص التعارضات'),findsOneWidget);
+        expect(find.byType(ScheduleLab),findsNothing);
+        await t.pageBack();await t.pumpAndSettle();
+        await t.tap(find.text('مختبر توزيع الحصص'));await t.pumpAndSettle();
+        expect(find.byType(ScheduleLab),findsOneWidget);
+        expect(find.text('فحص التعارضات'),findsNothing);
+      }
+      expect(t.takeException(),isNull);
+    });
+  }
+}
+""",encoding='utf-8')
+print('Studio: duplicate manager launch surfaces consolidated across eight workspaces; stable routes preserved.')
