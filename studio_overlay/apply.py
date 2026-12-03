@@ -137,3 +137,155 @@ runpy.run_path(str(overlay / 'phase_one_source.py'), run_name='__main__')
 runpy.run_path(str(overlay / 'individual_audit.py'), run_name='__main__')
 
 runpy.run_path(str(overlay / 'studio_remaining.py'), run_name='__main__')
+
+# Phase 4 continuation: atomic multi-field record operations and conditional visibility.
+# Applied after all existing overlay patches, without altering the original archive.
+def _batch_advanced():
+    path=project/'lib/batch_records.dart'
+    source=path.read_text(encoding='utf-8')
+    def replace(a,b):
+        nonlocal source
+        if source.count(a)!=1:
+            raise SystemExit('Batch continuation anchor mismatch: '+a[:120])
+        source=source.replace(a,b,1)
+    replace('class BatchRecords {',"""class BatchEdit {
+  const BatchEdit(this.field,this.action,this.value);
+  final String field,action,value;
+}
+class BatchRecords {""")
+    replace("""      RowWorkflow.matches({'field': field, 'op': op, 'value': raw}, r['values'] as Map, fs)""","""      AdvancedForms.visible(f,r['values'] as Map,AdvancedForms.maps(page['fields'])) &&
+      RowWorkflow.matches({'field': field, 'op': op, 'value': raw}, r['values'] as Map, fs)""")
+    start=source.index('  static Map<String, dynamic> prepare(')
+    end=source.index('\n}\n\nclass BatchRecordsPage',start)
+    source=source[:start]+"""  static const numericActions={'add':'إضافة','subtract':'طرح','multiply':'ضرب','divide':'قسمة','percent':'نسبة مئوية','round':'تقريب'};
+  static Map<String,String> actionsFor(Map? field)=>{'set':'تعيين قيمة',if(field?['type']=='number')...numericActions};
+
+  static Map<String, dynamic> prepare(
+    Map page, {required String filter, required String comparison,
+    required String matchValue, required String target, required String action,
+    required String value, List<BatchCondition> additional = const [], bool matchAll = true,
+    List<BatchEdit> additionalEdits = const []}) {
+    final fs=fields(page);
+    final allFields=AdvancedForms.maps(page['fields']);
+    final edits=[BatchEdit(target,action,value),...additionalEdits];
+    if(edits.length>8)throw const FormatException('الحد الأقصى ثمانية إجراءات في الدفعة');
+    final operands=<dynamic>[];
+    for(final edit in edits){
+      final f=fs[edit.field];
+      if(f==null||!actionsFor(f).containsKey(edit.action))throw const FormatException('حقل أو إجراء جماعي غير مدعوم');
+      final operand=RowWorkflow.literal(f,edit.value);
+      if(edit.action=='divide'&&operand==0)throw const FormatException('القسمة على صفر');
+      if(edit.action=='round'&&(operand is! num||!operand.isFinite||operand<0||operand>4||operand!=operand.round()))throw const FormatException('عدد المنازل من صفر إلى أربع');
+      operands.add(operand);
+    }
+    // Freeze the selection against original values. Later operations never re-query.
+    final selected=query(page,[BatchCondition(filter,comparison,matchValue),...additional],matchAll:matchAll);
+    if(selected.isEmpty)throw const FormatException('لا توجد سجلات مطابقة');
+    final ids=selected.map((r)=>r['id']).toSet();
+    final next=AdvancedForms.copy(page);
+    for(final row in AdvancedForms.maps(next['rows'])){
+      if(!ids.contains(row['id']))continue;
+      final values=Map<String,dynamic>.from(row['values'] as Map);
+      try{
+        for(var i=0;i<edits.length;i++){
+          final edit=edits[i],f=fs[edit.field]!,operand=operands[i];
+          if(!AdvancedForms.visible(f,values,allFields))throw const FormatException('الحقل المستهدف مخفي في هذا السجل');
+          if(edit.action=='set'){values[edit.field]=operand;continue;}
+          final x=values[edit.field];
+          if(x is! num||operand is! num||!x.isFinite)throw const FormatException('قيمة حسابية مفقودة أو غير صالحة');
+          final result=switch(edit.action){
+            'add'=>x+operand,'subtract'=>x-operand,'multiply'=>x*operand,
+            'divide'=>x/operand,'percent'=>x*operand/100,
+            'round'=>num.parse(x.toStringAsFixed(operand.toInt())),
+            _=>throw const FormatException('عملية غير مدعومة'),
+          };
+          if(!result.isFinite)throw const FormatException('نتيجة غير صالحة');
+          values[edit.field]=result;
+        }
+        // Existing save workflow executes once, on the final row.
+        final applied=RowWorkflow.run(page,values,event:'update');
+        AdvancedForms.validateRow(page,applied.values);
+        row['values']=applied.values;
+      }catch(e){throw FormatException('أُلغي التعديل الجماعي بالكامل؛ سجل '+row['id'].toString()+': '+e.toString());}
+    }
+    AdvancedForms.validatePage(next);
+    return next;
+  }
+"""+source[end:]
+    replace('  final additional = <BatchCondition>[];',"""  final additional = <BatchCondition>[];
+  final extraEdits=<BatchEdit>[];
+  bool visibleField(String key,Map values){
+    final f=fields[key];
+    return f!=null&&AdvancedForms.visible(f,values,AdvancedForms.maps(widget.page['fields']));
+  }""")
+    replace('additional: additional, matchAll: matchAll);','additional: additional, matchAll: matchAll,additionalEdits:extraEdits);')
+    replace("""    final actions = <String, String>{'set': 'تعيين قيمة', if (fields[target]?['type'] == 'number') ...{
+      'add': 'إضافة', 'subtract': 'طرح', 'multiply': 'ضرب', 'divide': 'قسمة'}};""","""    final actions=BatchRecords.actionsFor(fields[target]);""")
+    replace("""            TextFormField(initialValue: value, decoration: const InputDecoration(labelText: 'القيمة أو المعامل'),
+              onChanged: (v) => change(() => value = v)),""","""            TextFormField(initialValue: value, decoration: InputDecoration(labelText:action=='round'?'عدد المنازل (٠–٤)':action=='percent'?'النسبة المئوية':'القيمة أو المعامل'),
+              onChanged: (v) => change(() => value = v)),
+            const SizedBox(height:12),
+            for(var i=0;i<extraEdits.length;i++)Padding(
+              key:ValueKey('batch-edit-'+i.toString()+'-'+extraEdits[i].field),
+              padding:const EdgeInsets.only(top:12),
+              child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+                Row(children:[
+                  Expanded(child:Text('الإجراء '+(i+2).toString())),
+                  IconButton(tooltip:'حذف الإجراء',onPressed:()=>change(()=>extraEdits.removeAt(i)),icon:const Icon(Icons.delete_outline)),
+                ]),
+                select('الحقل',extraEdits[i].field,labels,(v){if(v!=null)change(()=>extraEdits[i]=BatchEdit(v,'set',''));}),
+                const SizedBox(height:8),
+                select('العملية',extraEdits[i].action,BatchRecords.actionsFor(fields[extraEdits[i].field]),(v){if(v!=null)change(()=>extraEdits[i]=BatchEdit(extraEdits[i].field,v,extraEdits[i].value));}),
+                TextFormField(initialValue:extraEdits[i].value,decoration:InputDecoration(labelText:extraEdits[i].action=='round'?'عدد المنازل (٠–٤)':extraEdits[i].action=='percent'?'النسبة المئوية':'القيمة أو المعامل'),
+                  onChanged:(v)=>change(()=>extraEdits[i]=BatchEdit(extraEdits[i].field,extraEdits[i].action,v))),
+              ])),
+            OutlinedButton.icon(onPressed:extraEdits.length>=7?null:()=>change(()=>extraEdits.add(BatchEdit(fields.keys.first,'set',''))),icon:const Icon(Icons.add),label:const Text('إضافة إجراء للدفعة')),
+            if(extraEdits.isNotEmpty)const Text('تطبق الإجراءات بالترتيب على السجلات المحددة أولاً؛ أي خطأ يلغي الدفعة بالكامل.'),
+""")
+    replace("""                for (final entry in labels.entries)
+                  Text(entry.value + ': ' + AdvancedForms.display((row['values'] as Map)[entry.key])),""","""                for (final entry in labels.entries)
+                  if(visibleField(entry.key,row['values'] as Map))
+                    Text(entry.value + ': ' + AdvancedForms.display((row['values'] as Map)[entry.key])),""")
+    replace("""              for (final e in (row['values'] as Map).entries.where((e) => labels.containsKey(e.key) && original[row['id']]?[e.key] != e.value))
+                Text((labels[e.key] ?? e.key.toString()) + ': ' + AdvancedForms.display(original[row['id']]?[e.key]) + ' ← ' + AdvancedForms.display(e.value)),""","""              for (final e in (row['values'] as Map).entries.where((e) => labels.containsKey(e.key) && original[row['id']]?[e.key] != e.value))
+                if(visibleField(e.key,original[row['id']]!)&&visibleField(e.key,row['values'] as Map))
+                  Text((labels[e.key] ?? e.key.toString()) + ': ' + AdvancedForms.display(original[row['id']]?[e.key]) + ' ← ' + AdvancedForms.display(e.value))
+                else const Text('تغيّر حقل مخفي؛ لا تُعرض قيمته.'),""")
+    testpath=project/'test/batch_records_test.dart'
+    tests=testpath.read_text(encoding='utf-8')
+    anchor='void main() {'
+    if tests.count(anchor)!=1:raise SystemExit('Batch tests anchor mismatch')
+    tests=tests.replace(anchor,anchor+"""
+  test('ordered batch edits freeze the initial selection and apply percent and rounding',(){
+    final p=sample();
+    final q=BatchRecords.prepare(p,filter:'group',comparison:'eq',matchValue:'أ',
+      target:'group',action:'set',value:'ج',
+      additionalEdits:const [BatchEdit('grade','percent','50'),BatchEdit('grade','round','0')]);
+    expect(q['rows'][0]['values']['group'],'ج');
+    expect(q['rows'][0]['values']['grade'],23);
+    expect(q['rows'][1]['values']['grade'],49);
+    expect(q['rows'][2]['values']['grade'],70);
+    expect(q['rows'][0]['values']['secret'],'keep');
+    expect(p['rows'][0]['values']['grade'],45);
+    expect(p['rows'][0]['values']['group'],'أ');
+  });
+  test('invalid last edit cancels all previous operations, including earlier rows',(){
+    final p=sample();
+    expect(()=>BatchRecords.prepare(p,filter:'group',comparison:'eq',matchValue:'أ',
+      target:'group',action:'set',value:'ج',
+      additionalEdits:const [BatchEdit('grade','add','5')]),throwsFormatException);
+    expect(p['rows'][0]['values']['group'],'أ');
+    expect(p['rows'][0]['values']['grade'],45);
+    expect(p['rows'][1]['values']['grade'],98);
+    expect(()=>BatchRecords.prepare(p,filter:'grade',comparison:'present',matchValue:'',
+      target:'grade',action:'round',value:'5'),throwsFormatException);
+    expect(()=>BatchRecords.prepare(p,filter:'grade',comparison:'present',matchValue:'',
+      target:'grade',action:'set',value:'50',
+      additionalEdits:List.filled(8,const BatchEdit('grade','add','1'))),throwsFormatException);
+  });
+""",1)
+    path.write_text(source,encoding='utf-8')
+    testpath.write_text(tests,encoding='utf-8')
+    print('Studio: transactional multi-field batch operations and conditional field visibility.')
+
+_batch_advanced()
