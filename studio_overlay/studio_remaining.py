@@ -1025,3 +1025,300 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: duplicate manager launch surfaces consolidated across eight workspaces; stable routes preserved.')
+
+
+# Real, bounded multi-grade scenario contract for the native timetable engine.
+# The original simple lab remains a backwards-compatible preset, not another
+# copy of the advanced editor. All added data is local and isolated.
+(root/'lib/native_preview/schedule_scenario.dart').write_text("""import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import '../schedule_rules.dart';
+import 'jadwali/services/auto_scheduler_service.dart';
+import 'jadwali/services/conflict_detection_service.dart';
+
+class ScheduleScenario {
+  static const weekdays=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+  static const grades=['الأول','الثاني','الثالث','الرابع','الخامس','السادس'];
+  static Map<String,dynamic> sample()=>{'days':[1,2,3,4,5],
+    'sections':[{'id':1,'grade':1,'name':'أ','cap':6}],
+    'subjects':[{'id':1,'name':'الرياضيات','priority':2},{'id':2,'name':'اللغة العربية','priority':1}],
+    'teachers':[{'id':1,'name':'معلم الرياضيات','weekly':30,'daily':6,'consecutive':4},{'id':2,'name':'معلم العربية','weekly':30,'daily':6,'consecutive':4}],
+    'requirements':[{'section':1,'subject':1,'count':5,'repeat':false},{'section':1,'subject':2,'count':5,'repeat':false}],
+    'qualifications':[{'teacher':1,'subject':1,'grade':1},{'teacher':2,'subject':2,'grade':1}],
+    'subjectBlocks':<dynamic>[],'teacherBlocks':<dynamic>[],'nonTeaching':<dynamic>[]};
+  static List<Map<String,dynamic>> rows(Map m,String key)=>(m[key] as List).cast<Map<String,dynamic>>();
+  static Map<String,dynamic> copy(Map m)=>Map<String,dynamic>.from(jsonDecode(jsonEncode(m)) as Map);
+  static Never fail(String reason)=>throw FormatException(reason);
+  static Map<String,dynamic> validate(Object? raw){
+    if(raw is! Map)fail('سيناريو غير صالح');
+    final m=copy(raw);
+    const limits={'sections':12,'subjects':18,'teachers':30,'requirements':200,'qualifications':540,'subjectBlocks':126,'teacherBlocks':500,'nonTeaching':7};
+    if(m.keys.any((k)=>k!='days'&&!limits.containsKey(k)))fail('حقل سيناريو غير معروف');
+    int number(Object? value,int min,int max){if(value is! int||value<min||value>max)fail('عدد أو معرف خارج الحدود');return value;}
+    void label(Object? value){if(value is! String||value.trim().isEmpty||value.length>60)fail('اسم غير صالح');}
+    final days=m['days'];
+    if(days is! List||days.isEmpty||days.length>7||days.toSet().length!=days.length)fail('حدد أيام الدوام');
+    for(final d in days)number(d,1,7);
+    final ids=<String,Set<int>>{};
+    for(final e in limits.entries){
+      final list=m[e.key];
+      if(list is! List||list.length>e.value||list.any((x)=>x is! Map<String,dynamic>))fail('جدول سيناريو غير صالح: '+e.key);
+      final seen=<String>{};
+      final rowIds=<int>{};
+      for(final row in rows(m,e.key)){
+        final allowed=switch(e.key){
+          'sections'=>['id','grade','name','cap'],
+          'subjects'=>['id','name','priority'],
+          'teachers'=>['id','name','weekly','daily','consecutive'],
+          'requirements'=>['section','subject','count','repeat'],
+          'qualifications'=>['teacher','subject','grade'],
+          'subjectBlocks'=>['subject','slot'],
+          'teacherBlocks'=>['teacher','day','slot'],
+          _=>['slot']};
+        if(row.length!=allowed.length||row.keys.any((k)=>!allowed.contains(k)))fail('حقول غير صالحة: '+e.key);
+        if(row.containsKey('id')){
+          final id=number(row['id'],1,1000000);
+          if(!rowIds.add(id))fail('معرف مكرر');
+          label(row['name']);
+        }
+        switch(e.key){
+          case 'sections':number(row['grade'],1,6);number(row['cap'],1,6);break;
+          case 'subjects':number(row['priority'],1,3);break;
+          case 'teachers':number(row['weekly'],1,42);number(row['daily'],1,7);number(row['consecutive'],1,row['daily'] as int);break;
+          case 'requirements':number(row['count'],1,35);if(row['repeat'] is! bool)fail('خيار تكرار غير صالح');break;
+          case 'qualifications':number(row['grade'],1,6);break;
+          case 'teacherBlocks':number(row['day'],1,7);number(row['slot'],1,7);break;
+          case 'subjectBlocks':case 'nonTeaching':number(row['slot'],1,7);break;
+        }
+        for(final ref in {'section':'sections','subject':'subjects','teacher':'teachers'}.entries){
+          if(row.containsKey(ref.key)&&!(ids[ref.value]?.contains(row[ref.key])??false))fail('ارتباط مفقود: '+ref.key);
+        }
+        final key=switch(e.key){
+          'sections'=>'${row['grade']}:${row['name'].toString().trim()}',
+          'subjects'||'teachers'=>row['name'].toString().trim(),
+          'requirements'=>'${row['section']}:${row['subject']}',
+          'qualifications'=>'${row['teacher']}:${row['subject']}:${row['grade']}',
+          'subjectBlocks'=>'${row['subject']}:${row['slot']}',
+          'teacherBlocks'=>'${row['teacher']}:${row['day']}:${row['slot']}',
+          _=>row['slot'].toString()};
+        if(!seen.add(key))fail('لا يجوز تكرار السجل: '+e.key);
+      }
+      ids[e.key]=rowIds;
+    }
+    if(['sections','subjects','teachers','requirements'].any((k)=>rows(m,k).isEmpty))fail('أضف صفاً ومادة ومعلماً ومتطلباً واحداً على الأقل');
+    if(rows(m,'requirements').fold<int>(0,(n,r)=>n+(r['count'] as int))>420)fail('الحد الأقصى للسيناريو المحلي ٤٢٠ حصة');
+    return m;
+  }
+  static Map<String,Object?> run(Map<String,Object?> input){
+    final m=validate(input['scenario']),rules=ScheduleRules.read(input['rules']);
+    final subjectNames={for(final s in rows(m,'subjects'))s['id']:s['name']};
+    final sections=<Map<String,Object?>>[for(final s in rows(m,'sections'))rules.effectiveSection({'id':s['id'],'grade_id':s['grade'],'grade_name':grades[(s['grade'] as int)-1],'section_name':s['name'],'max_daily_lessons':s['cap'],'daily_limits_json':s['grade']==6&&s['cap']==6?'{"1":7}':'{}'})];
+    final teachers=<Map<String,Object?>>[for(final t in rows(m,'teachers')){'id':t['id'],'name':t['name'],'weekly_load':t['weekly'],'max_daily_lessons':t['daily'],'max_consecutive_lessons':t['consecutive']}];
+    final req=<Map<String,Object?>>[for(final r in rows(m,'requirements')){'section_id':r['section'],'subject_id':r['subject'],'subject_name':subjectNames[r['subject']],'weekly_lessons':r['count'],'max_daily_lessons':r['repeat']==true?2:1,'allow_same_day':r['repeat']==true?1:0}];
+    final qualified=<String,Map<String,Object?>>{};
+    final gradesAllowed=<Map<String,Object?>>[];
+    for(final q in rows(m,'qualifications')){
+      qualified['${q['teacher']}:${q['subject']}']={'teacher_id':q['teacher'],'subject_id':q['subject']};
+      gradesAllowed.add({'teacher_id':q['teacher'],'subject_id':q['subject'],'grade_id':q['grade']});
+    }
+    final qualifications=qualified.values.toList();
+    final blocked=<Map<String,Object?>>[for(final b in rows(m,'subjectBlocks')){'subject_id':b['subject'],'slot_id':b['slot']}];
+    final unavailable=<Map<String,Object?>>[for(final b in rows(m,'teacherBlocks')){'teacher_id':b['teacher'],'day_id':b['day'],'slot_id':b['slot'],'is_available':0}];
+    final disabled=rows(m,'nonTeaching').map((b)=>b['slot']).toSet();
+    final days=<Map<String,Object?>>[for(var i=1;i<=7;i++)rules.effectiveDay({'id':i,'name':weekdays[i-1],'position':i-1,'is_active':(m['days'] as List).contains(i)?1:0})];
+    final slots=<Map<String,Object?>>[for(var i=1;i<=7;i++){'id':i,'name':'الحصة $i','position':i-1,'kind':disabled.contains(i)?'break':'lesson','is_available':disabled.contains(i)?0:1}];
+    final result=const AutoSchedulerService(nodeLimit:40000).generate(sections:sections,requirements:req,teachers:teachers,qualifications:qualifications,teacherSubjectGrades:gradesAllowed,days:days,slots:slots,subjectBlockedSlots:blocked,teacherAvailability:unavailable,subjectPreferences:[for(final s in rows(m,'subjects')){'id':s['id'],'morning_priority':s['priority']}],preference:input['preference'] as String? ?? 'minimal_changes',timeLimit:const Duration(seconds:5));
+    final scanned=<Map<String,Object?>>[...result.placements];
+    if(input['duplicateForAudit']==true&&scanned.isNotEmpty)scanned.add(Map<String,Object?>.of(scanned.first)..remove('id'));
+    final issues=const ConflictDetectionService().scan(entries:scanned,requirements:req,sections:sections,days:days,slots:slots,teachers:teachers,qualifications:qualifications,teacherSubjectGrades:gradesAllowed,subjectBlockedSlots:blocked,teacherAvailability:unavailable);
+    return {'requested':result.requestedCount,'placed':result.placements.length,'complete':result.complete,'placements':result.placements,'messages':[...result.unscheduled,...result.dailySpreadIssues,...issues.map((e)=>e.message)],'limited':result.searchLimitReached,'issues':[for(final i in issues){'type':i.type,'severity':i.severity,'message':i.message,'section':i.sectionId,'teacher':i.teacherId,'day':i.dayId,'slot':i.slotId,'subject':i.subjectId,'suggestion':i.suggestion}],'injected':scanned.length!=result.placements.length};
+  }
+  static List<Map<String,Object?>> compare(Map<String,Object?> input){
+    final output=<Map<String,Object?>>[];
+    for(final preference in ['minimal_changes','teacher_gaps','balanced_subjects']){
+      final clock=Stopwatch()..start();
+      final r=run({...input,'preference':preference});
+      final cells=<String,List<int>>{};
+      for(final p in (r['placements'] as List).cast<Map>()){
+        (cells['${p['teacher_id']}:${p['day_id']}']??=[]).add(p['slot_id'] as int);
+      }
+      var gaps=0;
+      for(final list in cells.values){list.sort();gaps+=list.last-list.first+1-list.toSet().length;}
+      output.add({'preference':preference,'placed':r['placed'],'requested':r['requested'],'complete':r['complete'],'gaps':gaps,'issues':(r['issues'] as List).length,'limited':r['limited'],'elapsed':clock.elapsedMilliseconds});
+    }
+    return output;
+  }
+}
+
+class ScheduleScenarioEditor extends StatefulWidget{
+  const ScheduleScenarioEditor({super.key,required this.initial,required this.rules,required this.preference});
+  final Map<String,dynamic> initial;
+  final Object? rules;
+  final String preference;
+  @override State<ScheduleScenarioEditor> createState()=>_ScheduleScenarioEditorState();
+}
+class _ScheduleScenarioEditorState extends State<ScheduleScenarioEditor>{
+  late Map<String,dynamic> draft=ScheduleScenario.copy(widget.initial);
+  final labels={'sections':'الصفوف والشعب','subjects':'المواد والأولوية الصباحية','teachers':'المعلمون والأعباء','requirements':'متطلبات الحصص','qualifications':'تأهيل المعلم للمادة والصف','subjectBlocks':'الحصص الممنوعة للمواد','teacherBlocks':'أوقات عدم تفرغ المعلمين','nonTeaching':'فترات ليست للتدريس'};
+  final icons={'sections':Icons.school_outlined,'subjects':Icons.menu_book_outlined,'teachers':Icons.people_outline,'requirements':Icons.numbers,'qualifications':Icons.verified_user_outlined,'subjectBlocks':Icons.block,'teacherBlocks':Icons.event_busy,'nonTeaching':Icons.free_breakfast_outlined};
+  List<Map<String,dynamic>> rows(String k)=>ScheduleScenario.rows(draft,k);
+  String name(String table,Object? id)=>rows(table).where((r)=>r['id']==id).map((r)=>table=='sections'?ScheduleScenario.grades[(r['grade'] as int)-1]+' '+r['name'].toString():r['name'].toString()).firstOrNull??'غير موجود';
+  int newId(String k)=>rows(k).fold<int>(0,(n,r)=>(r['id'] as int)>n?r['id'] as int:n)+1;
+  String? error;
+  bool busy=false;
+  List<Map<String,Object?>>? comparison;
+  void changed(VoidCallback action){setState((){action();error=null;comparison=null;});}
+  String rowLabel(String key,Map r)=>switch(key){
+    'sections'=>name(key,r['id'])+' • ${r['cap']} حصص',
+    'subjects'=>'${r['name']} • أولوية ${r['priority']}',
+    'teachers'=>'${r['name']} • أسبوعياً ${r['weekly']} • يومياً ${r['daily']}',
+    'requirements'=>name('sections',r['section'])+' • '+name('subjects',r['subject'])+' • ${r['count']} حصص',
+    'qualifications'=>name('teachers',r['teacher'])+' • '+name('subjects',r['subject'])+' • '+ScheduleScenario.grades[(r['grade'] as int)-1],
+    'subjectBlocks'=>name('subjects',r['subject'])+' • الحصة ${r['slot']}',
+    'teacherBlocks'=>name('teachers',r['teacher'])+' • '+ScheduleScenario.weekdays[(r['day'] as int)-1]+' • الحصة ${r['slot']}',
+    _=>'الحصة ${r['slot']}'};
+  Future<void> edit(String key,[Map<String,dynamic>? old])async{
+    if(busy)return;
+    if(key=='requirements'&&(rows('sections').isEmpty||rows('subjects').isEmpty)||key=='qualifications'&&(rows('teachers').isEmpty||rows('subjects').isEmpty)||key=='subjectBlocks'&&rows('subjects').isEmpty||key=='teacherBlocks'&&rows('teachers').isEmpty){
+      setState(()=>error='أضف الجداول الأساسية أولاً');return;
+    }
+    final r=old==null?<String,dynamic>{...switch(key){
+      'sections'=>{'id':newId(key),'name':'أ','grade':1,'cap':6},
+      'subjects'=>{'id':newId(key),'name':'','priority':1},
+      'teachers'=>{'id':newId(key),'name':'','weekly':30,'daily':6,'consecutive':4},
+      'requirements'=>{'section':rows('sections').first['id'],'subject':rows('subjects').first['id'],'count':5,'repeat':false},
+      'qualifications'=>{'teacher':rows('teachers').first['id'],'subject':rows('subjects').first['id'],'grade':1},
+      'subjectBlocks'=>{'subject':rows('subjects').first['id'],'slot':1},
+      'teacherBlocks'=>{'teacher':rows('teachers').first['id'],'day':1,'slot':1},
+      _=>{'slot':1}}}:Map<String,dynamic>.of(old);
+    final result=await showDialog<Map<String,dynamic>>(context:context,builder:(c)=>StatefulBuilder(builder:(c,refresh){
+      Widget pick(String k,String title,Map<int,String> values)=>DropdownButtonFormField<int>(key:ValueKey(k),initialValue:r[k] as int,decoration:InputDecoration(labelText:title),isExpanded:true,items:[for(final e in values.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(v){if(v!=null)refresh(()=>r[k]=v);});
+      Widget numField(String k,String title,int max)=>pick(k,title,{for(var i=1;i<=max;i++)i:'$i'});
+      Widget ref(String k,String table,String title)=>pick(k,title,{for(final v in rows(table))v['id'] as int:name(table,v['id'])});
+      Widget grade()=>pick('grade','الصف',{for(var i=1;i<=6;i++)i:ScheduleScenario.grades[i-1]});
+      return AlertDialog(title:Text(labels[key]!),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        if(r.containsKey('name'))TextFormField(initialValue:r['name'] as String,maxLength:60,decoration:const InputDecoration(labelText:'الاسم'),onChanged:(v)=>r['name']=v.trim()),
+        if(r.containsKey('section'))ref('section','sections','الشعبة'),
+        if(r.containsKey('teacher'))ref('teacher','teachers','المعلم'),
+        if(r.containsKey('subject'))ref('subject','subjects','المادة'),
+        if(r.containsKey('grade'))grade(),
+        if(r.containsKey('cap'))numField('cap','الحد اليومي',6),
+        if(r.containsKey('weekly'))numField('weekly','النصاب الأسبوعي',42),
+        if(r.containsKey('daily'))numField('daily','الحد اليومي للمعلم',7),
+        if(r.containsKey('consecutive'))numField('consecutive','الحصص المتتالية',7),
+        if(r.containsKey('priority'))pick('priority','أولوية الحصص المبكرة',{1:'عادية',2:'مرتفعة',3:'مرتفعة جداً'}),
+        if(r.containsKey('count'))numField('count','عدد الحصص أسبوعياً',35),
+        if(r.containsKey('repeat'))SwitchListTile(title:const Text('السماح بتكرار المادة عند الحاجة'),value:r['repeat']==true,onChanged:(v)=>refresh(()=>r['repeat']=v)),
+        if(r.containsKey('day'))pick('day','اليوم',{for(var i=1;i<=7;i++)i:ScheduleScenario.weekdays[i-1]}),
+        if(r.containsKey('slot'))numField('slot','الحصة',7),
+      ])),actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,r),child:const Text('تطبيق'))]);
+    }));
+    if(result==null||!mounted)return;
+    changed((){if(old==null){rows(key).add(result);}else{rows(key)[rows(key).indexOf(old)]=result;}});
+  }
+  Future<void> remove(String key,Map<String,dynamic> r)async{
+    final refKey={'sections':'section','subjects':'subject','teachers':'teacher'}[key];
+    final linked=refKey==null?false:labels.keys.any((table)=>rows(table).any((v)=>v[refKey]==r['id']));
+    if(linked){setState(()=>error='احذف ارتباطات السجل أولاً حتى لا تضيع المتطلبات أو التأهيلات');return;}
+    final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('حذف السجل من السيناريو؟'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('حذف'))]));
+    if(ok==true&&mounted)changed(()=>rows(key).remove(r));
+  }
+  Future<void> compare()async{
+    if(busy)return;
+    try{
+      final validated=ScheduleScenario.validate(draft);
+      setState((){busy=true;error=null;comparison=null;});
+      final results=await compute(ScheduleScenario.compare,<String,Object?>{'scenario':validated,'rules':widget.rules,'preference':widget.preference});
+      if(mounted)setState(()=>comparison=results);
+    }catch(e){if(mounted)setState(()=>error=e.toString());}finally{if(mounted)setState(()=>busy=false);}
+  }
+  void save(){try{Navigator.pop(context,ScheduleScenario.validate(draft));}catch(e){setState(()=>error=e.toString());}}
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('محرر سيناريو المدرسة')),body:ListView(padding:const EdgeInsets.all(12),children:[
+    const Text('بيانات اختبار محلية فقط. اربط كل معلم بالمادة والصف صراحةً. لا تمنح المؤهلات الناقصة إذناً تلقائياً.'),
+    Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      const Text('أيام الدوام'),Wrap(spacing:6,children:[for(var i=1;i<=7;i++)FilterChip(label:Text(ScheduleScenario.weekdays[i-1]),selected:(draft['days'] as List).contains(i),onSelected:busy?null:(v)=>changed((){final days=draft['days'] as List;if(v){days.add(i);}else{days.remove(i);}}))])
+    ]))),
+    for(final key in labels.keys)Card(child:ExpansionTile(key:PageStorageKey(key),leading:Icon(icons[key]),title:Text(labels[key]!),subtitle:Text('${rows(key).length} سجل'),children:[
+      for(final r in rows(key))ListTile(title:Text(rowLabel(key,r)),onTap:busy?null:()=>edit(key,r),trailing:IconButton(onPressed:busy?null:()=>remove(key,r),icon:const Icon(Icons.delete_outline))),
+      OutlinedButton.icon(onPressed:busy?null:()=>edit(key),icon:const Icon(Icons.add),label:const Text('إضافة سجل')),
+    ])),
+    if(error!=null)Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+    FilledButton.tonalIcon(onPressed:busy?null:compare,icon:const Icon(Icons.analytics_outlined),label:const Text('قارن استراتيجيات المحرك الثلاث')),
+    if(busy)const LinearProgressIndicator(),
+    if(comparison!=null)for(final r in comparison!)Card(child:ListTile(title:Text(const {'minimal_changes':'أقل تغييرات','teacher_gaps':'تقليل فراغ المعلمين','balanced_subjects':'توازن المواد'}[r['preference']]??''),subtitle:Text('الموزع ${r['placed']} / ${r['requested']} • فراغات ${r['gaps']} • ملاحظات ${r['issues']} • ${r['elapsed']} ms${r['limited']==true?' • بلغ حد البحث':''}'))),
+    FilledButton.icon(onPressed:busy?null:save,icon:const Icon(Icons.save),label:const Text('اعتماد السيناريو المخصص')),
+  ]));
+}
+""",encoding='utf-8')
+canvas_patch('lib/local_functional.dart',"import 'native_preview/bell/domain.dart' as bell;","import 'native_preview/bell/domain.dart' as bell;\nimport 'native_preview/schedule_scenario.dart';")
+canvas_patch('lib/local_functional.dart',"keys(scheduleDefaults.keys);","keys([...scheduleDefaults.keys,'scenario']);\n        if(map.containsKey('scenario'))map['scenario']=ScheduleScenario.validate(map['scenario']);")
+canvas_patch('lib/native_preview/schedule_lab.dart',"import '../schedule_rules.dart';","import '../schedule_rules.dart';\nimport 'schedule_scenario.dart';")
+canvas_patch('lib/native_preview/schedule_lab.dart',"  final rules=ScheduleRules.read(input['rules']);","  if(input['scenario']!=null)return ScheduleScenario.run(input);\n  final rules=ScheduleRules.read(input['rules']);")
+canvas_patch('lib/native_preview/schedule_lab.dart',"  bool busy=false;","  bool busy=false;\n  late Map<String,dynamic>? scenario=profile['scenario'] as Map<String,dynamic>?;\n  Future<void> editScenario()async{\n    final next=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>ScheduleScenarioEditor(initial:scenario??ScheduleScenario.sample(),rules:widget.settings['scheduleRules'],preference:preference)));\n    if(next!=null&&mounted)change(()=>scenario=next);\n  }")
+canvas_patch('lib/native_preview/schedule_lab.dart',"'repeat':repeat,'preference':preference};","'repeat':repeat,'preference':preference,if(scenario!=null)'scenario':scenario};")
+canvas_patch('lib/native_preview/schedule_lab.dart',"    final rules=ScheduleRules.read(widget.settings['scheduleRules']);","""    final rules=ScheduleRules.read(widget.settings['scheduleRules']);
+    final custom=scenario;
+    final sectionRows=custom==null?<Map<String,dynamic>>[for(var i=1;i<=(twoSections?2:1);i++){'id':i,'name':i==1?'أ':'ب'}]:ScheduleScenario.rows(custom,'sections');
+    final names=custom==null?<Object?,Object?>{...demoSubjects}:{for(final r in ScheduleScenario.rows(custom,'subjects'))r['id']:r['name']};
+    final teacherRows=custom==null?<Map<String,dynamic>>[{'id':5,'name':'معلم الرياضيات'},{'id':6,'name':'معلم العربية'}]:ScheduleScenario.rows(custom,'teachers');""")
+canvas_patch('lib/native_preview/schedule_lab.dart',"      const SizedBox(height:10),const Text('أيام المدرسة التجريبية'),","""      FilledButton.tonalIcon(onPressed:busy?null:editScenario,icon:const Icon(Icons.tune),label:Text(custom==null?'تخصيص مدرسة متعددة الصفوف والمعلمين':'تحرير السيناريو المخصص')),
+      if(custom!=null)...[Text('السيناريو المخصص: ${sectionRows.length} شعبة • ${teacherRows.length} معلم • ${names.length} مادة'),TextButton(onPressed:busy?null:()=>change(()=>scenario=null),child:const Text('استخدام النموذج المبسط بدلاً منه'))],
+      if(custom==null)...[
+      const SizedBox(height:10),const Text('أيام المدرسة التجريبية'),""")
+canvas_patch('lib/native_preview/schedule_lab.dart',"      DropdownButtonFormField<String>(initialValue:preference","      ],DropdownButtonFormField<String>(initialValue:preference")
+canvas_patch('lib/native_preview/schedule_lab.dart',"        for(var section=1;section<=(twoSections?2:1);section++)...[","        for(final section in sectionRows)...[")
+canvas_patch('lib/native_preview/schedule_lab.dart',"Text('شعبة ${section==1?\"أ\":\"ب\"}',style:Theme.of(context).textTheme.titleMedium),","Text('شعبة ${section['name']}${section['grade']!=null?' • '+ScheduleScenario.grades[(section['grade'] as int)-1]:''}',style:Theme.of(context).textTheme.titleMedium),")
+canvas_patch('lib/native_preview/schedule_lab.dart',"p['section_id']==section&&p['day_id']==day&&p['slot_id']==slot","p['section_id']==section['id']&&p['day_id']==day&&p['slot_id']==slot")
+canvas_patch('lib/native_preview/schedule_lab.dart',"demoSubjects[p['subject_id']]??''","names[p['subject_id']]?.toString()??''")
+canvas_patch('lib/native_preview/schedule_lab.dart',"        ],for(final msg in messages)","""        ],
+        const Divider(),const Text('جداول المعلمين الأسبوعية'),
+        for(final teacher in teacherRows)...[
+          Text(teacher['name'].toString(),style:Theme.of(context).textTheme.titleMedium),
+          SingleChildScrollView(scrollDirection:Axis.horizontal,child:DataTable(columns:[const DataColumn(label:Text('اليوم')),for(var slot=1;slot<=7;slot++)DataColumn(label:Text('$slot'))],rows:[for(var day=1;day<=7;day++)DataRow(cells:[DataCell(Text(demoDays[day-1])),for(var slot=1;slot<=7;slot++)DataCell(Text(placements.where((p)=>p['teacher_id']==teacher['id']&&p['day_id']==day&&p['slot_id']==slot).map((p)=>'${names[p['subject_id']]??''} / ${sectionRows.firstWhere((s)=>s['id']==p['section_id'])['name']}').join(' / ')))])])),
+        ],
+        const Divider(),const Text('المتطلبات والتعارضات'),
+        if(custom!=null)for(final req in ScheduleScenario.rows(custom,'requirements'))ListTile(title:Text('${sectionRows.firstWhere((s)=>s['id']==req['section'])['name']} • ${names[req['subject']]}'),subtitle:Text('مطلوب ${req['count']} • موزع ${placements.where((p)=>p['section_id']==req['section']&&p['subject_id']==req['subject']).length} • متبقٍ ${(req['count'] as int)-placements.where((p)=>p['section_id']==req['section']&&p['subject_id']==req['subject']).length}')),
+        for(final msg in messages)""")
+(root/'test/schedule_scenario_test.dart').write_text("""import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/native_preview/schedule_scenario.dart';
+import '../lib/native_preview/schedule_lab.dart';
+import '../lib/local_functional.dart';
+
+void main(){
+ test('scenario is local, validates links and preserves explicit grade authorizations',(){
+   final m=ScheduleScenario.sample();
+   ScheduleScenario.rows(m,'sections').add({'id':2,'grade':3,'name':'ب','cap':6});
+   ScheduleScenario.rows(m,'requirements').add({'section':2,'subject':1,'count':3,'repeat':false});
+   final profile=LocalFunctional.read('schedule',{'scenario':m});
+   final restored=LocalFunctional.read('schedule',jsonDecode(jsonEncode(profile)));
+   expect(restored['scenario'],m);
+   final r=runScheduleLab(scheduleLabInput({LocalFunctional.key:restored}));
+   expect(r['requested'],13);
+   expect((r['placements'] as List).cast<Map>().every((p)=>p['section_id']!=2),true);
+   expect(r['complete'],false);
+   ScheduleScenario.rows(m,'qualifications').add({'teacher':1,'subject':1,'grade':3});
+   final next=ScheduleScenario.run({'scenario':m,'preference':'balanced_subjects'});
+   expect((next['placements'] as List).cast<Map>().where((p)=>p['section_id']==2).length,3);
+   ScheduleScenario.rows(m,'requirements').first['subject']=999;
+   expect(()=>ScheduleScenario.validate(m),throwsFormatException);
+ });
+ test('subject restrictions, teacher availability and non-teaching periods are enforced',(){
+   final m=ScheduleScenario.sample();
+   ScheduleScenario.rows(m,'subjectBlocks').add({'subject':1,'slot':1});
+   ScheduleScenario.rows(m,'teacherBlocks').add({'teacher':1,'day':1,'slot':2});
+   ScheduleScenario.rows(m,'nonTeaching').add({'slot':3});
+   final r=ScheduleScenario.run({'scenario':m,'preference':'minimal_changes'});
+   final p=(r['placements'] as List).cast<Map>();
+   expect(p,isNotEmpty);
+   expect(p.every((x)=>x['slot_id']!=3),true);
+   expect(p.where((x)=>x['subject_id']==1).every((x)=>x['slot_id']!=1),true);
+   expect(p.where((x)=>x['teacher_id']==1&&x['day_id']==1).every((x)=>x['slot_id']!=2),true);
+   final compared=ScheduleScenario.compare({'scenario':m,'preference':'minimal_changes'});
+   expect(compared.length,3);
+   expect(compared.every((x)=>x['requested']==10),true);
+ });
+}
+""",encoding='utf-8')
+print('Studio: bounded editable multi-grade scheduling scenario, explicit qualifications, restrictions, teacher tables and strategy comparisons integrated.')
