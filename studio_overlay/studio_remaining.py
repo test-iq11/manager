@@ -3011,3 +3011,83 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: Khattati per-kind/per-plan duration, pinned schedules and compensated daily capacity integrated.')
+
+
+# Version metadata travels with the existing book identity. Never replace
+# the book ID, parent, downloaded bytes, annotations, or reading progress.
+# Restoration edits the source metadata only; it does not publish or download.
+for name in ['lib/library_catalog.dart','preview_modules/library/lib/models/library_catalog.dart']:
+    canvas_patch(name,"  static bool isColor(Object? c)", """  static List<Map<String,dynamic>> bookVersions(Object? raw){
+    if(raw==null)return [];
+    if(raw is! List||raw.length>20)throw const FormatException('سجل إصدارات غير صالح');
+    final result=<Map<String,dynamic>>[],seen=<String>{};
+    for(final value in raw){
+      if(value is! Map||value.length!=4||!const {'edition','url','coverUrl','at'}.containsAll(value.keys))throw const FormatException('إصدار كتاب غير صالح');
+      final e=Map<String,dynamic>.from(value);
+      for(final k in ['url','coverUrl']){
+        final v=e[k];
+        if(v is! String||v.length>2500||v.isNotEmpty&&!validWebUrl(v))throw const FormatException('رابط إصدار غير صالح');
+      }
+      if(e['edition'] is! String||(e['edition'] as String).length>100||e['at'] is! String||DateTime.tryParse(e['at'] as String)==null)throw const FormatException('بيانات إصدار غير صالحة');
+      if(!seen.add(jsonEncode([e['edition'],e['url'],e['coverUrl']])))throw const FormatException('إصدار مكرر');
+      result.add(e);
+    }
+    return result;
+  }
+  static Map<String,dynamic> changeBookSource(Map original,{required String url,required String cover,required String edition,required DateTime at}){
+    final next=Map<String,dynamic>.from(jsonDecode(jsonEncode(original)) as Map);
+    if(url.length>2500||cover.length>2500||edition.length>100||url.isNotEmpty&&!validWebUrl(url)||cover.isNotEmpty&&!validWebUrl(cover))throw const FormatException('مصدر أو إصدار غير صالح');
+    final oldUrl=(original['url']??'').toString(),oldCover=(original['coverUrl']??'').toString(),oldEdition=(original['edition']??'').toString();
+    final versions=bookVersions(original['versions']);
+    if(oldUrl!=url||oldCover!=cover||oldEdition!=edition){
+      versions.removeWhere((v)=>v['url']==url&&v['coverUrl']==cover&&v['edition']==edition||v['url']==oldUrl&&v['coverUrl']==oldCover&&v['edition']==oldEdition);
+      if(oldUrl.isNotEmpty||oldCover.isNotEmpty||oldEdition.isNotEmpty)versions.insert(0,{'url':oldUrl,'coverUrl':oldCover,'edition':oldEdition,'at':at.toUtc().toIso8601String()});
+      if(versions.length>20)versions.removeRange(20,versions.length);
+    }
+    next.addAll({'url':url,'coverUrl':cover,'edition':edition,'versions':versions});
+    return next;
+  }
+  static bool isColor(Object? c)""")
+    canvas_patch(name,"      if (!subjectIds.contains(b['subjectId'])) throw const FormatException('كتاب بلا مادة');","""      if (!subjectIds.contains(b['subjectId'])) throw const FormatException('كتاب بلا مادة');
+      bookVersions(b['versions']);
+      if(b['edition']!=null&&(b['edition'] is! String||(b['edition'] as String).length>100))throw const FormatException('طبعة غير صالحة');
+      final cover=b['coverUrl'];if(b.containsKey('versions')&&cover!=null&&(cover is! String||cover.length>2500||cover.isNotEmpty&&!validWebUrl(cover)))throw const FormatException('رابط غلاف غير صالح');""")
+canvas_patch('lib/catalog_editor.dart',"desc=TextEditingController(text:'${item['description']??''}');String status='';bool busy=false;","desc=TextEditingController(text:'${item['description']??''}'),edition=TextEditingController(text:'${item['edition']??''}');String status='';bool busy=false;")
+canvas_patch('lib/catalog_editor.dart',"name.dispose();url.dispose();cover.dispose();desc.dispose();super.dispose();","name.dispose();url.dispose();cover.dispose();desc.dispose();edition.dispose();super.dispose();")
+canvas_patch('lib/catalog_editor.dart',"if(widget.group=='books'){item['title']=name.text.trim();item['url']=url.text.trim();item['coverUrl']=cover.text.trim();}","""if(widget.group=='books'){
+      try{
+        final next=LibraryCatalog.changeBookSource(item,url:url.text.trim(),cover:cover.text.trim(),edition:edition.text.trim(),at:DateTime.now());
+        item..clear()..addAll(next);item['title']=name.text.trim();
+      }catch(e){setState(()=>status=e.toString());return;}
+    }""")
+canvas_patch('lib/catalog_editor.dart',"TextField(controller:cover,decoration:const InputDecoration(labelText:'رابط الغلاف')),","""TextField(controller:cover,decoration:const InputDecoration(labelText:'رابط الغلاف')),
+      TextField(controller:edition,maxLength:100,decoration:const InputDecoration(labelText:'الطبعة أو إصدار المنهج')),
+      Card(child:Column(children:[
+        const ListTile(leading:Icon(Icons.history),title:Text('سجل المصادر السابقة'),subtitle:Text('استعادة رابط الكتاب وغلافه فقط مع إبقاء معرفه وسجلاته. لن يتم تنزيل أو نشر ملف تلقائياً.')),
+        for(final version in LibraryCatalog.bookVersions(item['versions']))ListTile(title:Text((version['edition'] as String).isEmpty?'مصدر سابق':version['edition'] as String),subtitle:Text('${version['at']}\\n${version['url']}',maxLines:3,overflow:TextOverflow.ellipsis),trailing:IconButton(tooltip:'استعادة هذا المصدر في المسودة',icon:const Icon(Icons.restore),onPressed:()=>setState((){url.text=version['url'] as String;cover.text=version['coverUrl'] as String;edition.text=version['edition'] as String;status='استعيدت بيانات المصدر في المحرر؛ احفظ لاعتمادها.';}))),
+      ])),
+""")
+# Expose the active edition in the actual embedded book cards without
+# changing the reading/download identities or personal bookmark keys.
+# Keep UI enhancement in the owner editor to avoid inconsistent labels and
+# wrapping the reader's existing navigation; both catalog models validate.
+(root/'test/library_version_history_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import '../lib/library_catalog.dart';
+
+void main(){
+ test('source replacement and restore retain identity and previous version metadata',(){
+   final original={'id':'book_1','subjectId':'math','title':'رياضيات','order':0,'url':'https://example.org/v1.pdf','coverUrl':'https://example.org/v1.png','edition':'١'};
+   final newer=LibraryCatalog.changeBookSource(original,url:'https://example.org/v2.pdf',cover:'https://example.org/v2.png',edition:'٢',at:DateTime.utc(2026,12,3));
+   expect(newer['id'],original['id']);expect(newer['subjectId'],original['subjectId']);
+   expect((newer['versions'] as List).single['url'],original['url']);
+   expect(original.containsKey('versions'),false);
+   final old=(newer['versions'] as List).single as Map;
+   final restored=LibraryCatalog.changeBookSource(newer,url:old['url'],cover:old['coverUrl'],edition:old['edition'],at:DateTime.utc(2026,12,4));
+   expect(restored['url'],original['url']);expect(restored['edition'],'١');
+   expect((restored['versions'] as List).single['edition'],'٢');
+   expect(()=>LibraryCatalog.changeBookSource(original,url:'file:///private.pdf',cover:'',edition:'',at:DateTime.now()),throwsFormatException);
+   expect(()=>LibraryCatalog.bookVersions([old,old]),throwsFormatException);
+ });
+}
+""",encoding='utf-8')
+print('Studio: safe curriculum source edition history and restoration integrated into original catalog editor.')
