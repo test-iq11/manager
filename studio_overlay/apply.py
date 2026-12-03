@@ -1812,6 +1812,12 @@ def _native_draft_engine_saves():
     switch(scope){
       case 'schedule':return ScheduleLab(settings:settings,startDistribution:tool=='7',onSave:save==null?null:saveEngine);
       case 'notifications':return BellLab(settings:settings,editFirst:tool=='1',onSave:save==null?null:saveEngine);""")
+    # Keep both ways of entering an original tool on the same live draft.
+    source = replace(source, 'onEngineSave:widget.onEngineSave)));}',
+                     'onEngineSave:widget.onEngineSave,liveCustomControls:widget.liveCustomControls)));}')
+    start = source.index('    if(!NativeActions.enabled(id,settingsFor(scope)))return;', source.index('  void openRoute(String id){'))
+    end = source.index('\n  }', start)
+    source = source[:start] + '    go(scope,tool);' + source[end:]
     preview = section.read_text(encoding='utf-8')
     preview = "import 'local_functional.dart';\n" + preview
     preview = replace(preview, '  void openNative([String? id]){', '''  void saveEngineDraft(String scope, Map<String,dynamic> values) {
