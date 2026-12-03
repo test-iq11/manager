@@ -551,7 +551,7 @@ canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)",
     final height=t['canvasHeight'], blocks=t['canvas'];
     if(height is! int||height<60||height>240||blocks is! List||blocks.length>32)throw const FormatException('مساحة التصميم غير صالحة');
     for(final raw in blocks){
-      if(raw is! Map||!const {'kind','x','y','w','h','text','rowId','fieldId','color','fontSize','align','border','cells','numerator','denominator'}.containsAll(raw.keys)||!['text','image','field','rectangle','table','fraction'].contains(raw['kind']))throw const FormatException('عنصر تصميم غير صالح');
+      if(raw is! Map||!const {'kind','x','y','w','h','text','rowId','fieldId','color','fontSize','align','border','cells','numerator','denominator'}.containsAll(raw.keys)||!['text','image','field','rectangle','table','fraction','attachment'].contains(raw['kind']))throw const FormatException('عنصر تصميم غير صالح');
       for(final key in ['x','y','w','h']){if(raw[key] is! int)throw const FormatException('إحداثيات غير صالحة');}
       if(raw.containsKey('color')&&(raw['color'] is! String||!RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(raw['color'] as String)))throw const FormatException('لون عنصر غير صالح');
       if(raw.containsKey('fontSize')&&(raw['fontSize'] is! int||(raw['fontSize'] as int)<8||(raw['fontSize'] as int)>32))throw const FormatException('حجم خط العنصر غير صالح');
@@ -612,7 +612,9 @@ canvas_patch('lib/advanced_forms_export.dart',"    doc.addPage(pw.MultiPage(page
         child=pw.Container(width:w,height:h,decoration:pw.BoxDecoration(border:pw.Border.all(color:color,width:(b['border'] as int? ?? 1).toDouble())));
       }else{
         var content=b['text']?.toString()??'';
-        if(b['kind']=='field'){
+        if(b['kind']=='attachment'){
+          content=ReportMedia.attachmentText(p,t,b);
+        }else if(b['kind']=='field'){
           final rows=AdvancedForms.maps(p['rows']).where((r)=>r['id']==b['rowId']);
           final fields=PrintTemplate.fields(p).where((f)=>f['id']==b['fieldId']&&!['image','file','attachment'].contains(f['type']));
           final allFields=AdvancedForms.maps(p['fields']);
@@ -645,6 +647,17 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
     final chosen=await showDialog<ReportMedia>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('صورة من السجلات'),children:[for(final m in media)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,m),child:Text('سجل '+m.row.toString()+' • '+m.name))]));
     if(chosen!=null&&mounted){_edit(()=>t['includeImages']=true);addBlock('image',media:chosen);}
   }
+  Future<void> chooseAttachment()async{
+    final snapshot=AdvancedForms.copy({...p,'printTemplate':t});
+    final media=ReportMedia.read(snapshot).where((m)=>m.kind=='file').toList();
+    if(media.isEmpty){_edit(()=>error='أضف ملفاً في حقل مرفق ظاهر في السجلات أولاً');return;}
+    final chosen=await showDialog<ReportMedia>(context:context,builder:(ctx)=>SimpleDialog(
+      title:const Text('ربط مرفق من السجلات'),
+      children:[for(final m in media)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,m),child:ListTile(leading:const Icon(Icons.attach_file),title:Text(m.name),subtitle:Text('سجل '+m.row.toString()+' • '+m.label)))]));
+    if(chosen==null||!mounted||blocks.length>=32)return;
+    _edit(()=>t['attachmentDetails']=true);
+    addBlock('attachment',media:chosen);
+  }
   Future<void> chooseField() async {
     final fields=PrintTemplate.fields({...p,'printTemplate':t}).where((f)=>!['image','file','attachment'].contains(f['type'])).toList();
     final rows=AdvancedForms.maps(p['rows']);
@@ -672,7 +685,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
       blocks.insert(selected+1,item);selected++;
     });
   }
-  String blockLabel(Map b)=>switch(b['kind']){'image'=>'صورة','rectangle'=>'إطار','field'=>'حقل مرتبط','table'=>'جدول حر','fraction'=>'كسر رياضي',_=>b['text']?.toString()??'نص'};
+  String blockLabel(Map b)=>switch(b['kind']){'attachment'=>'مرفق مرتبط','image'=>'صورة','rectangle'=>'إطار','field'=>'حقل مرتبط','table'=>'جدول حر','fraction'=>'كسر رياضي',_=>b['text']?.toString()??'نص'};
   Future<void> editTable(Map b)async{
     final cells=(b['cells'] as List).map((r)=>List<String>.from(r as List)).toList();
     final result=await showDialog<List<List<String>>>(context:context,builder:(c)=>StatefulBuilder(builder:(c,refresh)=>AlertDialog(
@@ -765,6 +778,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
         OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('text'),icon:const Icon(Icons.text_fields),label:const Text('نص')),
         OutlinedButton.icon(onPressed:blocks.length>=32?null:choosePicture,icon:const Icon(Icons.add_photo_alternate_outlined),label:const Text('صورة')),
         OutlinedButton.icon(onPressed:blocks.length>=32?null:chooseField,icon:const Icon(Icons.link),label:const Text('حقل بيانات')),
+        OutlinedButton.icon(onPressed:blocks.length>=32?null:chooseAttachment,icon:const Icon(Icons.attach_file),label:const Text('مرفق مرتبط')),
         OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('rectangle'),icon:const Icon(Icons.crop_square),label:const Text('إطار')),
         OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('table'),icon:const Icon(Icons.table_chart_outlined),label:const Text('جدول حر')),
         OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('fraction'),icon:const Icon(Icons.functions),label:const Text('كسر رياضي')),
@@ -779,6 +793,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
         OutlinedButton.icon(onPressed:blocks.length<32?duplicateLayer:null,icon:const Icon(Icons.copy),label:const Text('نسخ العنصر')),
       ]),
       if(chosen!=null)...[
+        if(chosen['kind']=='attachment')const ListTile(leading:Icon(Icons.info_outline),title:Text('مرجع المرفق داخل الورقة'),subtitle:Text('يُطبع اسم الملف ومرجع السجل؛ لحفظ الملف الأصلي مع المستندات اختر تصدير حزمة التقرير والمرفقات.')),
         if(chosen['kind']=='text')TextFormField(key:ObjectKey(chosen),initialValue:chosen['text'] as String,maxLength:100,onChanged:(v)=>_edit(()=>chosen['text']=v)),
         if(chosen['kind']=='table')FilledButton.tonalIcon(onPressed:()=>editTable(chosen),icon:const Icon(Icons.table_chart),label:const Text('تحرير خلايا الجدول')),
         if(chosen['kind']=='fraction')...[
@@ -836,6 +851,7 @@ print('Studio: bounded positioned PDF header canvas integrated with actual expor
 canvas_patch('lib/advanced_forms_export.dart',"  static Uint8List word(Map p){", """  static String canvasText(Map p,Map block){
     if(block['kind']=='text')return block['text'] as String;
     if(block['kind']=='fraction')return (block['numerator'] as String)+' / '+(block['denominator'] as String);
+    if(block['kind']=='attachment')return ReportMedia.attachmentText(p,PrintTemplate.read(p),block);
     final rows=AdvancedForms.maps(p['rows']).where((r)=>r['id']==block['rowId']);
     final fields=PrintTemplate.fields(p).where((f)=>f['id']==block['fieldId']&&!['image','file','attachment'].contains(f['type']));
     if(rows.isEmpty||fields.isEmpty)return 'الحقل غير متاح';
@@ -4409,7 +4425,18 @@ canvas_patch('lib/print_media.dart',"""  static List<ReportMedia> read(Map page)
     final value=AdvancedForms.value(field,values,fields);
     if(block['kind']=='field'&&['image','file','attachment'].contains(field['type']))return null;
     if(block['kind']=='image'&&(template['includeImages']!=true||value is! Map||!['file','image'].contains(value['kind'])))return null;
+    if(block['kind']=='attachment'&&(template['attachmentDetails']!=true||field['type']!='file'||value is! Map||value['kind']!='file'||value['name'] is! String||value['data'] is! String))return null;
     return value;
+  }
+  // The document prints a reference, not an executable embedded object.
+  // The unchanged original bytes are exported by the existing report bundle.
+  static String attachmentText(Map page,Map template,Map block){
+    final value=canvasValue(page,template,block);
+    if(value is! Map)return 'المرفق غير متاح';
+    final fields=AdvancedForms.maps(page['fields']);
+    final field=fields.firstWhere((f)=>f['id']==block['fieldId']);
+    final row=AdvancedForms.maps(page['rows']).indexWhere((r)=>r['id']==block['rowId'])+1;
+    return 'مرفق: '+(value['name'] as String)+' • سجل '+row.toString()+' • '+field['label'].toString();
   }
   static Uint8List? canvasImage(Object? value){
     if(value is! Map)return null;
@@ -4434,6 +4461,10 @@ canvas_patch('lib/print_template_page.dart',"""  Widget blockPreview(Map b){
       final bytes=canvasImages.putIfAbsent(key,()=>ReportMedia.canvasImage(value));
       if(bytes==null)return const Text('صورة غير صالحة',maxLines:2);
       return Image.memory(bytes,fit:BoxFit.contain,cacheWidth:240,errorBuilder:(_,__,___)=>const Icon(Icons.broken_image_outlined));
+    }
+    if(b['kind']=='attachment'){
+      final content=ReportMedia.attachmentText(p,t,b);
+      return Text(content,maxLines:3,textAlign:TextAlign.center,overflow:TextOverflow.ellipsis);
     }
     if(b['kind']=='field'){
       final value=ReportMedia.canvasValue(p,t,b);
@@ -4462,3 +4493,35 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
  });
  test('old profiles do not embed images silently'""")
 print('Studio phase 4: real visible linked fields and cached bounded images in free print canvas.')
+
+# Phase 4: keep the manifest tied to the original field and record IDs.
+canvas_patch('lib/advanced_forms_export.dart',"'originalName':m.name,'bytes':m.bytes.length","'originalName':m.name,'bytes':m.bytes.length,'rowId':AdvancedForms.maps(p['rows'])[m.row-1]['id'],'fieldId':PrintTemplate.fields(p)[m.column]['id']")
+canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do not embed images silently'",""" test('positioned attachment reference uses real record and keeps original file in bundle',()async{
+   final p=AdvancedForms.copy(mediaPage());
+   final t=p['printTemplate'] as Map;
+   final block=<String,dynamic>{'kind':'attachment','x':0,'y':0,'w':90,'h':30,'rowId':'row_001','fieldId':'file_data'};
+   t['canvas']=[block];
+   AdvancedForms.validatePage(p);
+   final label=ReportMedia.attachmentText(p,t,block);
+   expect(label,contains('note.txt'));
+   expect(label,contains('المرفق'));
+   expect(AdvancedFormsExport.canvasText(p,block),label);
+   final bundle=ZipDecoder().decodeBytes(await AdvancedFormsExport.bundle(p));
+   final pdf=bundle.files.firstWhere((f)=>f.name=='report.pdf');
+   expect(ascii.decode((pdf.content as List<int>).take(4).toList()),'%PDF');
+   final word=ZipDecoder().decodeBytes(bundle.files.firstWhere((f)=>f.name=='report.docx').content as List<int>);
+   final excel=ZipDecoder().decodeBytes(bundle.files.firstWhere((f)=>f.name=='report.xlsx').content as List<int>);
+   final wx=XmlDocument.parse(utf8.decode(word.files.firstWhere((f)=>f.name=='word/document.xml').content as List<int>));
+   final ex=XmlDocument.parse(utf8.decode(excel.files.firstWhere((f)=>f.name=='xl/drawings/drawing1.xml').content as List<int>));
+   expect(wx.descendants.whereType<XmlElement>().where((e)=>e.name.local=='txbxContent').any((e)=>e.innerText.contains(label)),true);
+   expect(ex.descendants.whereType<XmlElement>().where((e)=>e.name.local=='t').any((e)=>e.innerText==label),true);
+   final manifest=jsonDecode(utf8.decode(bundle.files.firstWhere((f)=>f.name=='attachments.json').content as List<int>)) as List;
+   final entry=manifest.singleWhere((m)=>m['fieldId']=='file_data') as Map;
+   expect(entry['rowId'],'row_001');
+   expect(utf8.decode(bundle.files.firstWhere((f)=>f.name==entry['file']).content as List<int>),'test');
+   expect(ReportMedia.attachmentText(p,{...t,'attachmentDetails':false},block),'المرفق غير متاح');
+   expect(ReportMedia.attachmentText(p,t,{...block,'fieldId':'hidden_photo'}),'المرفق غير متاح');
+   expect(ReportMedia.attachmentText(p,{...t,'columns':{'file_data':{'hide':true}}},block),'المرفق غير متاح');
+ });
+ test('old profiles do not embed images silently'""")
+print('Studio phase 4: placed native attachment references, exact record/field manifest IDs and export regression tests.')
