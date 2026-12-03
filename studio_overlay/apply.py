@@ -1153,3 +1153,220 @@ void main(){
 """,encoding='utf-8')
     print('Studio: print canvas resize handles and undo/redo use real normalized exporter geometry.')
 _print_canvas_editing()
+
+# Independently editable original static labels and icons. Do not replace
+# dynamic record values or user-entered text. Existing callbacks stay on
+# their original controls; only literal source text/icon widget sites change.
+def _native_text_and_icons():
+    import ast,re,collections
+    tree=ast.parse((overlay/'phase_one_source.py').read_text(encoding='utf-8'))
+    ns={'re':re,'json':json}
+    exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {'mask','close','scope_for','quote'}],type_ignores=[]),'text-icon-scanner','exec'),ns)
+    mask,close,scope_for,quote=(ns[k] for k in ('mask','close','scope_for','quote'))
+    module=project/'preview_modules/card_settings/lib/native_element.dart'
+    dart=module.read_text(encoding='utf-8')
+    def rep(a,b):
+        nonlocal dart
+        if dart.count(a)!=1:raise SystemExit('Native text/icon anchor: '+a[:110])
+        dart=dart.replace(a,b,1)
+    rep("      }else if(entry.key=='order'){","""      }else if(NativeLiteralStyle.keys.contains(entry.key)){
+        NativeLiteralStyle.validate(id,entry.key,value);
+      }else if(entry.key=='order'){""")
+    rep("..remove('destination')..remove('actions')..remove('hidden')..remove('order');","..remove('destination')..remove('actions')..remove('hidden')..remove('order')..remove('labelText')..remove('iconName')..remove('textAlign')..remove('textWeight');")
+    # Preserve content identity and layout when a visual-only copy is pasted.
+    rep("if(existing.containsKey('order'))'order':existing['order']};","if(existing.containsKey('order'))'order':existing['order'],for(final key in NativeLiteralStyle.keys)if(existing.containsKey(key))key:existing[key]};")
+    rep("        if(!id.contains('/screen/'))...[\n          number('order'","""        if(id.contains('/text/'))group('محتوى النص الثابت',Icons.text_fields,const Color(0xff168391),[
+          TextFormField(key:ValueKey('native-label-'+id),initialValue:(draft['labelText']??'').toString(),maxLength:120,decoration:InputDecoration(labelText:'النص البديل',hintText:'اتركه فارغاً لاستعادة الأصل'),onChanged:(value)=>update((){if(value.trim().isEmpty){draft.remove('labelText');}else{draft['labelText']=value;}})),
+          DropdownButtonFormField<String>(initialValue:(draft['textWeight']??'') as String,decoration:const InputDecoration(labelText:'وزن الخط'),items:[const DropdownMenuItem(value:'',child:Text('أصلي')),for(final e in NativeLiteralStyle.weights.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(v)=>update((){if(v==null||v.isEmpty){draft.remove('textWeight');}else{draft['textWeight']=v;}})),
+          DropdownButtonFormField<String>(initialValue:(draft['textAlign']??'') as String,decoration:const InputDecoration(labelText:'محاذاة النص'),items:[const DropdownMenuItem(value:'',child:Text('أصلية')),for(final e in NativeLiteralStyle.alignments.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(v)=>update((){if(v==null||v.isEmpty){draft.remove('textAlign');}else{draft['textAlign']=v;}})),
+        ]),
+        if(id.contains('/icon/'))group('الأيقونة الأصلية',Icons.emoji_symbols,const Color(0xff8056c5),[
+          Wrap(spacing:6,runSpacing:6,children:[
+            ChoiceChip(label:const Text('أصلية'),selected:draft['iconName']==null,onSelected:(_)=>update(()=>draft.remove('iconName'))),
+            for(final e in NativeLiteralStyle.icons.entries)ChoiceChip(label:Icon(e.value),tooltip:e.key,selected:draft['iconName']==e.key,onSelected:(_)=>update(()=>draft['iconName']=e.key)),
+          ]),
+          const Text('يغير الرمز فقط، ولا يغير الوظيفة المرتبطة بالزر.'),
+        ]),
+        if(!id.contains('/screen/'))...[
+          number('order'""")
+    dart+="""
+
+class NativeLiteralStyle {
+  static const keys={'labelText','textAlign','textWeight','iconName'};
+  static const weights={'normal':'عادي','medium':'متوسط','bold':'عريض','heavy':'ثقيل'};
+  static const alignments={'start':'بداية السطر','center':'وسط','end':'نهاية السطر','justify':'ضبط'};
+  static const icons=<String,IconData>{
+    'home':Icons.home_outlined,'school':Icons.school_outlined,'book':Icons.menu_book_outlined,
+    'calendar':Icons.calendar_month_outlined,'edit':Icons.edit_outlined,'save':Icons.save_outlined,
+    'add':Icons.add_circle_outline,'check':Icons.check_circle_outline,'search':Icons.search,
+    'print':Icons.print_outlined,'file':Icons.description_outlined,'folder':Icons.folder_outlined,
+    'settings':Icons.settings_outlined,'star':Icons.star_outline,'chart':Icons.bar_chart_outlined,
+    'image':Icons.image_outlined,'person':Icons.person_outline,'bell':Icons.notifications_none,
+    'table':Icons.table_chart_outlined,'delete':Icons.delete_outline,'copy':Icons.copy_outlined,
+    'share':Icons.share_outlined,'link':Icons.link,'arrow':Icons.chevron_left,
+  };
+  static void validate(String id,String key,Object? value){
+    final text=id.contains('/text/'),icon=id.contains('/icon/');
+    final valid=switch(key){
+      'labelText'=>text&&value is String&&value.trim().isNotEmpty&&value.length<=120,
+      'textWeight'=>text&&weights.containsKey(value),
+      'textAlign'=>text&&alignments.containsKey(value),
+      'iconName'=>icon&&icons.containsKey(value),
+      _=>false,
+    };
+    if(!valid)throw const FormatException('خاصية النص أو الأيقونة غير صالحة');
+  }
+  static Color? hex(Object? value)=>value is String&&RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(value)?Color(0xff000000|int.parse(value.substring(1),radix:16)):null;
+}
+
+class NativeStaticText extends StatelessWidget{
+  const NativeStaticText({super.key,required this.id,required this.title,required this.original});
+  final String id,title;
+  final Text original;
+  @override Widget build(BuildContext context){
+    final controller=NativeElementScope.of(context);
+    if(controller==null)return original;
+    final data=original.data;
+    // Rich or nonliteral text is never eligible for a content replacement.
+    if(data==null)return original;
+    final style=controller.style(id);
+    final weight=switch(style['textWeight']){'normal'=>FontWeight.w400,'medium'=>FontWeight.w500,'bold'=>FontWeight.w700,'heavy'=>FontWeight.w900,_=>null};
+    final alignment=switch(style['textAlign']){'start'=>TextAlign.start,'center'=>TextAlign.center,'end'=>TextAlign.end,'justify'=>TextAlign.justify,_=>null};
+    final color=NativeLiteralStyle.hex(style['foreground']);
+    final text=(style['labelText'] as String?)??data;
+    final actual=weight==null&&alignment==null&&color==null&&text==data?original:Text(text,
+      key:original.key,style:(original.style??const TextStyle()).copyWith(fontWeight:weight,color:color),
+      strutStyle:original.strutStyle,textAlign:alignment??original.textAlign,textDirection:original.textDirection,
+      locale:original.locale,softWrap:original.softWrap,overflow:original.overflow,textScaler:original.textScaler,
+      maxLines:original.maxLines,semanticsLabel:original.semanticsLabel,textWidthBasis:original.textWidthBasis,
+      textHeightBehavior:original.textHeightBehavior,selectionColor:original.selectionColor);
+    return NativeElement(id:id,title:title,longPress:false,child:actual);
+  }
+}
+class NativeStaticIcon extends StatelessWidget{
+  const NativeStaticIcon({super.key,required this.id,required this.title,required this.original});
+  final String id,title;
+  final Icon original;
+  @override Widget build(BuildContext context){
+    final controller=NativeElementScope.of(context);
+    if(controller==null)return original;
+    final style=controller.style(id);
+    final symbol=NativeLiteralStyle.icons[style['iconName']]??original.icon;
+    final color=NativeLiteralStyle.hex(style['foreground']);
+    final size=(style['iconSize'] as num?)?.toDouble();
+    final actual=symbol==original.icon&&color==null&&size==null?original:Icon(symbol,key:original.key,
+      color:color??original.color,size:size??original.size,semanticLabel:original.semanticLabel,textDirection:original.textDirection,
+      fill:original.fill,weight:original.weight,grade:original.grade,opticalSize:original.opticalSize,
+      shadows:original.shadows,applyTextScaling:original.applyTextScaling);
+    return NativeElement(id:id,title:title,longPress:false,child:actual);
+  }
+}
+"""
+    design_path=project/'lib/appearance_design.dart'
+    design=design_path.read_text(encoding='utf-8')
+    anchor="||value.containsKey('order'))){"
+    if design.count(anchor)!=1:raise SystemExit('Literal draft validation anchor changed')
+    design=design.replace(anchor,"||value.containsKey('order')||value.keys.any(NativeLiteralStyle.keys.contains))){\n      for(final key in NativeLiteralStyle.keys){if(value.containsKey(key))NativeLiteralStyle.validate(e.key.toString(),key,value[key]);}",1)
+    anchor="..remove('destination')..remove('actions')..remove('hidden')..remove('order');"
+    if design.count(anchor)!=1:raise SystemExit('Literal draft visual extraction changed')
+    design=design.replace(anchor,"..remove('destination')..remove('actions')..remove('hidden')..remove('order');for(final key in NativeLiteralStyle.keys){visual.remove(key);}",1)
+    # Literal-only text; deliberately skip interpolated, dynamic, rich text,
+    # typed returns and constructor lists with uncertain constraints.
+    position=re.compile(r'(?P<position>\breturn\s+|=>\s*|\b(?:child|title|subtitle|label|leading|trailing|icon):\s*)(?P<const>const\s+)?(?P<kind>Text|Icon)\s*\(')
+    static_text=re.compile(r'''\s*(['"])([^\\'"\n$]{1,120})\1\s*(?:,|\))''')
+    static_icon=re.compile(r'\s*Icons\.(\w+)\s*(?:,|\))')
+    roots=[project/'lib/native_preview',project/'preview_modules/sajli/lib',project/'preview_modules/library/lib/user']
+    sites={};pending={};report=[]
+    for folder in roots:
+        for path in sorted(folder.rglob('*.dart')):
+            name=path.relative_to(project).as_posix();scope=scope_for(name)
+            if not scope:continue
+            source=path.read_text(encoding='utf-8');masked=mask(source);edits=[];seen=collections.Counter();counts={'text':0,'icon':0}
+            for m in position.finditer(masked):
+                kind=m.group('kind');start=m.start('const') if m.group('const') else m.start('kind')
+                end=close(masked,m.end()-1)
+                prior=masked[max(0,m.start()-180):m.start()]
+                if re.search(r'\b(?:Text|Icon)\s+\w+\s*\([^{};]*\)\s*(?:\{\s*)?$',prior):continue
+                # Original labels/icons are only accepted in clearly Widget
+                # positions, or a Widget-returning expression, not TextSpan.
+                if m.group('position').strip() in ['return','=>'] and not re.search(r'\bWidget\s+(?:build|\w+)\s*\([^{};]*\)\s*(?:\{\s*)?$',prior):continue
+                value=(static_text if kind=='Text' else static_icon).match(source[m.end():end])
+                if value is None:continue
+                label=value.group(2) if kind=='Text' else value.group(1)
+                if not label.strip():continue
+                # Source identity uses the original source expression and file,
+                # never the displayed runtime value or a student's name.
+                role=kind.lower()
+                key=hashlib.sha256((name+'\0'+role+'\0'+re.sub(r'\s+','',source[start:end])).encode()).hexdigest()[:16]
+                seen[key]+=1
+                site='native/'+scope+'/'+role+'/'+key+('/'+str(seen[key]) if seen[key]>1 else '')
+                title=('نص ثابت: ' if role=='text' else 'أيقونة: ')+label+' · '+path.name+':'+str(source.count('\n',0,start)+1)
+                sites[site]=title;counts[role]+=1
+                prefix=('const ' if m.group('const') else '')+'NativeStatic'+kind+'(id:'+quote(site)+',title:'+quote(title)+',original:'
+                edits.extend([(start,prefix),(end,')')])
+            if not edits:continue
+            for pos,fragment in sorted(edits,key=lambda x:x[0],reverse=True):source=source[:pos]+fragment+source[pos:]
+            if "import 'package:madrasati_cards/native_element.dart';" not in source and not re.search(r'^\s*part of\b',source,re.M):
+                anchor="import 'package:flutter/material.dart';"
+                if source.count(anchor)!=1:raise SystemExit('Static widget import '+name)
+                source=source.replace(anchor,anchor+"\nimport 'package:madrasati_cards/native_element.dart';",1)
+            pending[path]=source;report.append({'source':name,'scope':scope,**counts})
+    if not sites:raise SystemExit('No literal controls found')
+    cat=project/'lib/native_preview/native_site_catalog.dart'
+    catalog=cat.read_text(encoding='utf-8')
+    anchor='};\nconst nativeRedirectableSites'
+    if catalog.count(anchor)!=1:raise SystemExit('Literal catalog anchor changed')
+    catalog=catalog.replace(anchor,''.join('  '+quote(k)+':'+quote(v)+',\n' for k,v in sorted(sites.items()))+anchor,1)
+    (project/'test/native_literal_style_test.dart').write_text("""import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_cards/native_element.dart';
+import '../lib/appearance_design.dart';
+import '../lib/native_preview/native_site_catalog.dart';
+void main(){
+ test('literal controls persist only allowed bounded text and known icons',(){
+   const label='native/records/text/label',icon='native/records/icon/symbol';
+   expect(nativeSiteCatalog.keys.any((k)=>k.contains('/text/')),true);
+   expect(nativeSiteCatalog.keys.any((k)=>k.contains('/icon/')),true);
+   final c=NativeElementController({},onChanged:(m)=>AppearanceDesign.readElements(m));
+   c.setStyle(label,{'labelText':'حفظ جديد','textWeight':'bold','textAlign':'center'});
+   c.setStyle(icon,{'iconName':'book','iconSize':30});
+   expect(AppearanceDesign.readElements(c.snapshot)[label]['labelText'],'حفظ جديد');
+   expect(()=>c.setStyle('native/records/field/value',{'labelText':'غير مسموح'}),throwsFormatException);
+   expect(()=>c.setStyle(icon,{'iconName':'unknown'}),throwsFormatException);
+   expect(()=>c.setStyle(label,{'labelText':'x'*121}),throwsFormatException);
+   c.copyVisual(c.style(label));expect(c.pasteVisual({}),isEmpty);
+   expect(c.pasteVisual({'labelText':'مستقل'})['labelText'],'مستقل');
+   c.dispose();
+ });
+ testWidgets('changing source label and icon preserves the original action and dynamic data',(t)async{
+   const label='native/records/text/label',icon='native/records/icon/symbol';
+   final c=NativeElementController({},onChanged:(_){});
+   var calls=0;
+   await t.pumpWidget(MaterialApp(home:NativeElementScope(controller:c,child:Scaffold(body:Column(children:[
+     FilledButton.icon(onPressed:()=>calls++,icon:const NativeStaticIcon(id:icon,title:'أيقونة',original:Icon(Icons.save)),label:const NativeStaticText(id:label,title:'زر الحفظ',original:Text('حفظ'))),
+     const Text('بيانات سجل أصلية'),
+   ])))));
+   c.setStyle(label,{'labelText':'اعتماد','textWeight':'bold','foreground':'#176B59'});
+   c.setStyle(icon,{'iconName':'book','iconSize':30});
+   await t.pumpAndSettle();
+   expect(find.text('حفظ'),findsNothing);
+   expect(find.text('اعتماد'),findsOneWidget);
+   expect(t.widget<Text>(find.text('اعتماد')).style!.fontWeight,FontWeight.w700);
+   expect(find.byIcon(Icons.menu_book_outlined),findsOneWidget);
+   expect(find.text('بيانات سجل أصلية'),findsOneWidget);
+   await t.tap(find.text('اعتماد'));await t.pumpAndSettle();expect(calls,1);
+   c.history(false);await t.pumpAndSettle();expect(find.byIcon(Icons.save),findsOneWidget);
+   c.history(false);await t.pumpAndSettle();expect(find.text('حفظ'),findsOneWidget);
+   await t.pumpWidget(const SizedBox.shrink());c.dispose();
+ });
+}
+""".replace("'x'*121","List.filled(121,'x').join()"),encoding='utf-8')
+    module.write_text(dart,encoding='utf-8')
+    design_path.write_text(design,encoding='utf-8')
+    cat.write_text(catalog,encoding='utf-8')
+    for path,source in pending.items():path.write_text(source,encoding='utf-8')
+    output=project/'build/studio-visual-audit/native-literal-inventory.json'
+    output.parent.mkdir(parents=True,exist_ok=True)
+    output.write_text(json.dumps({'texts':sum(r['text'] for r in report),'icons':sum(r['icon'] for r in report),'files':report,'limits':['Literal source labels/icons only; runtime record text not changed']},ensure_ascii=False,indent=2),encoding='utf-8')
+    print('Studio static native texts and icons:',len(sites),'additional independently editable source sites.')
+_native_text_and_icons()
