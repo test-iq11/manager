@@ -4650,3 +4650,80 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: functional custom cards and list entries with validated descriptions and original action routes.')
+
+# Phase 5 evidence: open actual registered inner screens, not only the eight
+# landing views. Keep separate screenshots; device-only routes are not claimed.
+(root/'test/native_inner_routes_test.dart').write_text("""import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_cards/native_element.dart';
+import '../lib/main.dart' show ManagerMaterialApp;
+import '../lib/native_actions.dart';
+import '../lib/native_preview/native_section.dart';
+import '../lib/native_preview/asilati/main.dart' as questions;
+import '../lib/native_preview/asilati/exams.dart' as exams;
+import '../lib/native_preview/asilati/records.dart' as records;
+import '../lib/native_preview/asilati/tools.dart' as tools;
+import '../lib/native_preview/asilati/science_drawing.dart' as drawing;
+import '../lib/native_preview/teacher_hub.dart';
+import 'native_individual_audit_test.dart' as evidence;
+
+void main(){
+  final routes=<String,Type>{
+    'questions/exams':exams.ExamList,
+    'questions/bank':exams.BankPage,
+    'questions/formula':tools.FormulaPage,
+    'questions/draw':drawing.DrawingPage,
+    'questions/table':tools.TablePage,
+    'questions/grades':records.BooksPage,
+    'questions/plans':records.PlansPage,
+    'questions/schedule':records.SchedulePage,
+    'questions/templates':exams.TemplatesPage,
+    'questions/elements':exams.ElementLibrary,
+    'questions/today':questions.TodayPage,
+    'questions/schoolImport':exams.ExamEditor,
+    'questions/importBook':records.BookEditor,
+    'schoolTools/curriculum':CurriculumProgressPage,
+  };
+  for(final route in routes.entries){
+    for(final dark in [false,true]){
+      testWidgets('actual inner route ${route.key} dark=$dark',(t)async{
+        evidence.phone(t);
+        final (scope,tool)=NativeActions.parse(route.key);
+        expect(NativeActions.enabled(route.key,{}),true);
+        final target=find.byType(route.value);
+        await t.runAsync(()async{
+          await t.pumpWidget(RepaintBoundary(key:const ValueKey('studio-audit-capture'),
+            child:ManagerMaterialApp(dark:dark,home:NativeSectionPreview(scope:scope,toolId:tool,
+              settings:const {},sections:const {},dark:dark,onElementAppearanceChanged:(_){}))));
+          final deadline=DateTime.now().add(const Duration(seconds:12));
+          while(DateTime.now().isBefore(deadline)){
+            await Future<void>.delayed(const Duration(milliseconds:50));
+            await t.pump();
+            if(target.evaluate().isNotEmpty||find.byType(ErrorWidget).evaluate().isNotEmpty||find.textContaining('تعذر فتح المعاينة:').evaluate().isNotEmpty)break;
+          }
+          await Directory('build/studio-visual-audit/inner').create(recursive:true);
+        });
+        await t.pump(const Duration(milliseconds:450));
+        expect(target,findsOneWidget,reason:route.key);
+        expect(find.byType(ErrorWidget),findsNothing);
+        expect(t.takeException(),isNull,reason:route.key);
+        final name=route.key.replaceAll('/','_')+'_'+(dark?'dark':'light');
+        await evidence.capture(t,'inner/'+name+'_original');
+        final controller=t.widget<NativeElementScope>(find.byType(NativeElementScope).first).notifier!;
+        controller.toggle();await t.pump(const Duration(milliseconds:250));
+        expect(target,findsOneWidget,reason:'editing ${route.key}');
+        expect(t.takeException(),isNull);
+        expect(find.byType(ErrorWidget),findsNothing);
+        await evidence.capture(t,'inner/'+name+'_edit');
+        controller.toggle();await t.pump(const Duration(milliseconds:250));
+        expect(target,findsOneWidget,reason:'restore ${route.key}');
+        expect(t.takeException(),isNull);
+        debugPrint('AUDIT_INNER_NATIVE ${route.key} dark=$dark expected=${route.value}');
+        await t.pumpWidget(const SizedBox.shrink());await t.pump();
+      });
+    }
+  }
+}
+""",encoding='utf-8')
+print('Studio phase 5: 28 real registered inner-route widget tests, 56 separate render captures; not exhaustive device testing.')
