@@ -1021,3 +1021,135 @@ def _migration_integrity():
     testpath.write_text(tests,encoding='utf-8')
     print('Studio: typed row-value fingerprints before/after SQLite migration, including rename chains.')
 _migration_integrity()
+
+# Free print editor: exact exporter geometry, reversible drag and resize,
+# one history entry per gesture, preserving actual source-linked blocks.
+def _print_canvas_editing():
+    geometry=project/'lib/print_canvas_geometry.dart'
+    geometry.write_text("""/// Normalized geometry shared by the editor and its existing exporters.
+/// Coordinates are percentages of the printable area, not device pixels.
+class PrintCanvasGeometry {
+  static Map<String,int> drag(Map original,{required double dx,required double dy,required double width,required double height,required bool resize,required bool snap}){
+    if(!dx.isFinite||!dy.isFinite||!width.isFinite||!height.isFinite||width<=0||height<=0)throw const FormatException('قياسات غير صالحة');
+    final x=original['x'] as int,y=original['y'] as int,w=original['w'] as int,h=original['h'] as int;
+    if(x<0||y<0||w<10||h<15||x+w>100||y+h>100)throw const FormatException('عنصر خارج مساحة الطباعة');
+    int fit(double value,int min,int max){
+      final n=snap?(value/5).round()*5:value.round();
+      return n.clamp(min,max).toInt();
+    }
+    return resize
+      ?{'x':x,'y':y,'w':fit(w+dx*100/width,10,100-x),'h':fit(h+dy*100/height,15,100-y)}
+      :{'x':fit(x+dx*100/width,0,100-w),'y':fit(y+dy*100/height,0,100-h),'w':w,'h':h};
+  }
+}
+""",encoding='utf-8')
+    path=project/'lib/print_template_page.dart'
+    source=path.read_text(encoding='utf-8')
+    def rep(a,b):
+        nonlocal source
+        if source.count(a)!=1:raise SystemExit('Print editing anchor mismatch: '+a[:100])
+        source=source.replace(a,b,1)
+    rep("import 'print_media.dart';","import 'print_media.dart';\nimport 'print_canvas_geometry.dart';\nimport 'dart:convert' as canvasJson;")
+    rep("  double? dragX,dragY;","""  final canvasUndo=<List<dynamic>>[],canvasRedo=<List<dynamic>>[];
+  Map<String,dynamic>? gestureStart;
+  int gestureIndex=-1;
+  double gestureDx=0,gestureDy=0;
+  bool gestureResize=false;
+  List<dynamic> canvasSnapshot()=>AdvancedForms.copy({'items':t['canvas']??[]})['items'] as List;
+  void canvasHistory(bool forward){
+    if(gestureStart!=null)return;
+    final from=forward?canvasRedo:canvasUndo,to=forward?canvasUndo:canvasRedo;
+    if(from.isEmpty)return;
+    final before=canvasSnapshot(),next=from.removeLast();
+    to.add(before);
+    setState((){t['canvas']=next;selected=-1;});
+    if(live)_schedule();
+  }
+  void beginGesture(int index,bool resize){
+    if(gestureStart!=null||index<0||index>=blocks.length)return;
+    final b=blocks[index];
+    gestureStart={for(final k in ['x','y','w','h'])k:b[k]};
+    gestureIndex=index;gestureDx=0;gestureDy=0;gestureResize=resize;
+    if(selected!=index)setState(()=>selected=index);
+  }
+  void updateGesture(int index,DragUpdateDetails delta,double width,double height){
+    if(gestureStart==null||gestureIndex!=index||index>=blocks.length||width<=0||height<=0)return;
+    gestureDx+=delta.delta.dx;gestureDy+=delta.delta.dy;
+    final next=PrintCanvasGeometry.drag(gestureStart!,dx:gestureDx,dy:gestureDy,width:width,height:height,resize:gestureResize,snap:false);
+    setState(()=>blocks[index].addAll(next));
+  }
+  void endGesture(int index,double width,double height,{bool cancel=false}){
+    final start=gestureStart;
+    if(start==null||gestureIndex!=index)return;
+    final dx=gestureDx,dy=gestureDy,resize=gestureResize;
+    gestureStart=null;gestureIndex=-1;gestureDx=0;gestureDy=0;
+    if(index>=blocks.length)return;
+    final b=blocks[index];
+    if(cancel||width<=0||height<=0){setState(()=>b.addAll(start));return;}
+    final next=PrintCanvasGeometry.drag(start,dx:dx,dy:dy,width:width,height:height,resize:resize,snap:t['canvasSnap']==true);
+    b.addAll(start);
+    _edit(()=>b.addAll(next));
+  }""")
+    rep("""    setState(action);
+    if(live)_schedule();""","""    final before=canvasSnapshot();
+    setState(action);
+    final after=canvasSnapshot();
+    if(canvasJson.jsonEncode(before)!=canvasJson.jsonEncode(after)){
+      canvasUndo.add(before);if(canvasUndo.length>60)canvasUndo.removeAt(0);canvasRedo.clear();
+    }
+    if(live)_schedule();""")
+    # Preserve gesture behavior inside the original Stack and use the same
+    # normalized geometry consumed by PDF, Word and Excel.
+    start=source.index('              onPanStart:(_){final b=blocks[i];dragX=')
+    end=source.index('\n            ),\n          ),',start)
+    if end-start>3500:raise SystemExit('Unexpected print gesture source')
+    source=source[:start]+"""              onPanStart:(_)=>beginGesture(i,false),
+              onPanEnd:(_)=>endGesture(i,width,height),
+              onPanCancel:()=>endGesture(i,width,height,cancel:true),
+              onPanUpdate:(d)=>updateGesture(i,d,width,height),
+              child:Container(
+                decoration:BoxDecoration(color:Theme.of(context).colorScheme.secondaryContainer,border:Border.all(color:selected==i?Theme.of(context).colorScheme.primary:Theme.of(context).colorScheme.outline,width:selected==i?2:1)),
+                child:Stack(fit:StackFit.expand,children:[
+                  Center(child:blockPreview(blocks[i])),
+                  if(selected==i)Positioned(right:0,bottom:0,child:Semantics(label:'اسحب لتغيير حجم العنصر',child:GestureDetector(
+                    key:ValueKey('print-resize-$i'),behavior:HitTestBehavior.opaque,
+                    onPanStart:(_)=>beginGesture(i,true),
+                    onPanUpdate:(d)=>updateGesture(i,d,width,height),
+                    onPanEnd:(_)=>endGesture(i,width,height),
+                    onPanCancel:()=>endGesture(i,width,height,cancel:true),
+                    child:Container(width:20,height:20,decoration:BoxDecoration(color:Theme.of(context).colorScheme.primary,borderRadius:const BorderRadius.only(topLeft:Radius.circular(5))),child:Icon(Icons.open_in_full,size:13,color:Theme.of(context).colorScheme.onPrimary)),
+                  ))),
+                ]),
+              ),"""+source[end:]
+    rep("      flag('canvasSnap','محاذاة على شبكة ٥٪'),","""      Wrap(spacing:6,runSpacing:6,children:[
+        OutlinedButton.icon(onPressed:canvasUndo.isEmpty||gestureStart!=null?null:()=>canvasHistory(false),icon:const Icon(Icons.undo),label:const Text('تراجع التصميم')),
+        OutlinedButton.icon(onPressed:canvasRedo.isEmpty||gestureStart!=null?null:()=>canvasHistory(true),icon:const Icon(Icons.redo),label:const Text('إعادة التصميم')),
+      ]),
+      const Text('اضغط العنصر لتحديده، اسحبه لتغيير موضعه، أو اسحب المربع في زاويته السفلى لتغيير حجمه. كل حركة قابلة للتراجع.'),
+      flag('canvasSnap','محاذاة على شبكة ٥٪'),""")
+    # Positioning history is independent of paper settings and the original
+    # record values. Clear it if the complete template is reset.
+    rep("t=AdvancedForms.copy(PrintTemplate.defaults);selected=-1;revision++;","t=AdvancedForms.copy(PrintTemplate.defaults);selected=-1;revision++;")
+    path.write_text(source,encoding='utf-8')
+    (project/'test/print_canvas_geometry_test.dart').write_text("""import 'package:flutter_test/flutter_test.dart';
+import '../lib/print_canvas_geometry.dart';
+void main(){
+  const base={'x':15,'y':20,'w':40,'h':30};
+  test('movement is normalized to printable dimensions and never changes size',(){
+    expect(PrintCanvasGeometry.drag(base,dx:60,dy:20,width:300,height:200,resize:false,snap:false),{'x':35,'y':30,'w':40,'h':30});
+    expect(PrintCanvasGeometry.drag(base,dx:900,dy:-900,width:300,height:200,resize:false,snap:false),{'x':60,'y':0,'w':40,'h':30});
+    expect(base,{'x':15,'y':20,'w':40,'h':30});
+  });
+  test('resize keeps origin, snaps to grid and respects minimum and page edge',(){
+    expect(PrintCanvasGeometry.drag(base,dx:11,dy:11,width:100,height:100,resize:true,snap:true),{'x':15,'y':20,'w':50,'h':40});
+    expect(PrintCanvasGeometry.drag(base,dx:900,dy:900,width:100,height:100,resize:true,snap:true),{'x':15,'y':20,'w':85,'h':80});
+    expect(PrintCanvasGeometry.drag(base,dx:-900,dy:-900,width:100,height:100,resize:true,snap:false),{'x':15,'y':20,'w':10,'h':15});
+  });
+  test('rejects invalid dimensions and nonfinite values',(){
+    expect(()=>PrintCanvasGeometry.drag(base,dx:1,dy:1,width:0,height:100,resize:true,snap:false),throwsFormatException);
+    expect(()=>PrintCanvasGeometry.drag(base,dx:double.nan,dy:1,width:100,height:100,resize:false,snap:false),throwsFormatException);
+  });
+}
+""",encoding='utf-8')
+    print('Studio: print canvas resize handles and undo/redo use real normalized exporter geometry.')
+_print_canvas_editing()
