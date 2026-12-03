@@ -665,7 +665,7 @@ void main(){
  testWidgets('hiding and restoring a real native field retains its state and entered value',(t)async{
    const id='native/records/field/one';
    final c=NativeElementController({},onChanged:(_){});
-   await t.pumpWidget(MaterialApp(home:NativeElementScope(controller:c,child:const Scaffold(body:Center(child:NativeElement(id:id,title:'حقل',longPress:false,child:TextFormField(initialValue:'الأصل')))))));
+   await t.pumpWidget(MaterialApp(home:NativeElementScope(controller:c,child:Scaffold(body:Center(child:NativeElement(id:id,title:'حقل',longPress:false,child:TextFormField(initialValue:'الأصل')))))));
    final field=find.byType(TextFormField);
    await t.enterText(field,'قيمة أصلية');
    final state=t.state(field);
