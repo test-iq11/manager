@@ -543,10 +543,10 @@ def canvas_patch(name,before,after):
     if src.count(before)!=1:raise AssertionError('Canvas anchor: '+name+' '+before[:100])
     target.write_text(src.replace(before,after,1),encoding='utf-8')
 
-canvas_patch('lib/print_template.dart',"'subtitle':'','footer':'','font':", "'subtitle':'','footer':'','canvasHeight':120,'canvas':<dynamic>[],'canvasRepeat':false,'canvasSnap':false,'font':")
-canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)", """    if(t['canvasRepeat'] is! bool||t['canvasSnap'] is! bool)throw const FormatException('إعدادات شبكة التصميم غير صالحة');
+canvas_patch('lib/print_template.dart',"'subtitle':'','footer':'','font':", "'subtitle':'','footer':'','canvasHeight':120,'canvas':<dynamic>[],'canvasRepeat':false,'canvasSnap':false,'canvasFullPage':false,'font':")
+canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)", """    if(t['canvasRepeat'] is! bool||t['canvasSnap'] is! bool||t['canvasFullPage'] is! bool)throw const FormatException('إعدادات شبكة التصميم غير صالحة');
     final height=t['canvasHeight'], blocks=t['canvas'];
-    if(height is! int||height<60||height>240||blocks is! List||blocks.length>12)throw const FormatException('مساحة التصميم غير صالحة');
+    if(height is! int||height<60||height>240||blocks is! List||blocks.length>32)throw const FormatException('مساحة التصميم غير صالحة');
     for(final raw in blocks){
       if(raw is! Map||!const {'kind','x','y','w','h','text','rowId','fieldId','color','fontSize','align','border'}.containsAll(raw.keys)||!['text','image','field','rectangle'].contains(raw['kind']))throw const FormatException('عنصر تصميم غير صالح');
       for(final key in ['x','y','w','h']){if(raw[key] is! int)throw const FormatException('إحداثيات غير صالحة');}
@@ -567,7 +567,9 @@ canvas_patch('lib/print_template.dart',"    final ids=(page['fields'] as List)",
     final ids=(page['fields'] as List)""")
 # Reuse the same PDF media list used by normal exports; canvas is PDF-only.
 canvas_patch('lib/advanced_forms_export.dart',"    doc.addPage(pw.MultiPage(pageFormat:", """    final blocks=(t['canvas'] as List).cast<Map>();
-    final canvasHeight=(t['canvasHeight'] as int).toDouble();
+    final canvasFullPage=t['canvasFullPage']==true&&blocks.isNotEmpty;
+    final pageFormat=p['landscape']==true?format.landscape:format;
+    final canvasHeight=canvasFullPage?pageFormat.height-2*n('margin')-0.5:(t['canvasHeight'] as int).toDouble();
     pw.Widget canvasBlock(Map b){
       double part(String k)=>(b[k] as int)/100;
       final w=usable*part('w'),h=canvasHeight*part('h');
@@ -595,13 +597,14 @@ canvas_patch('lib/advanced_forms_export.dart',"    doc.addPage(pw.MultiPage(page
       return pw.Positioned(left:usable*part('x'),top:canvasHeight*part('y'),child:pw.Container(width:w,height:h,alignment:pw.Alignment.center,child:child));
     }
     pw.Widget canvas()=>pw.Container(width:usable,height:canvasHeight,child:pw.Stack(children:[for(final b in blocks)canvasBlock(b)]));
-    doc.addPage(pw.MultiPage(header:t['canvasRepeat']==true&&blocks.isNotEmpty?(_)=>canvas():null,pageFormat:""")
-canvas_patch('lib/advanced_forms_export.dart',"pw.SizedBox(height:12),pw.Table(", """if(blocks.isNotEmpty&&t['canvasRepeat']!=true)canvas(),pw.SizedBox(height:12),pw.Table(""")
+    if(canvasFullPage)doc.addPage(pw.Page(pageFormat:pageFormat,margin:pw.EdgeInsets.all(n('margin')),textDirection:pw.TextDirection.rtl,theme:pw.ThemeData.withFont(base:font),build:(_)=>canvas()));
+    doc.addPage(pw.MultiPage(header:!canvasFullPage&&t['canvasRepeat']==true&&blocks.isNotEmpty?(_)=>canvas():null,pageFormat:""")
+canvas_patch('lib/advanced_forms_export.dart',"pw.SizedBox(height:12),pw.Table(", """if(blocks.isNotEmpty&&!canvasFullPage&&t['canvasRepeat']!=true)canvas(),pw.SizedBox(height:12),pw.Table(""")
 canvas_patch('lib/print_template_page.dart',"import 'print_template.dart';","import 'print_template.dart';\nimport 'print_media.dart';")
 canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fields=>", """  List<Map> get blocks=>(t['canvas'] as List).cast<Map>();
   int selected=-1;
   void addBlock(String kind,{ReportMedia? media}){
-    if(blocks.length>=12)return;
+    if(blocks.length>=32)return;
     _edit((){
       blocks.add(<String,dynamic>{'kind':kind,'x':0,'y':0,'w':40,'h':30,if(kind=='text')'text':'نص جديد',if(media!=null)...{'rowId':AdvancedForms.maps(p['rows'])[media.row-1]['id'],'fieldId':PrintTemplate.fields({...p,'printTemplate':t})[media.column]['id']}});
       selected=blocks.length-1;
@@ -621,7 +624,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
     final row=await showDialog<Map>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('اختر السجل'),children:[for(final r in rows)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,r),child:Text(r['id'].toString()))]));
     if(row==null||!mounted)return;
     final field=await showDialog<Map>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('اختر الحقل'),children:[for(final f in fields)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,f),child:Text(f['label'].toString()))]));
-    if(field==null||!mounted||blocks.length>=12)return;
+    if(field==null||!mounted||blocks.length>=32)return;
     _edit((){
       blocks.add(<String,dynamic>{'kind':'field','x':0,'y':0,'w':40,'h':30,'rowId':row['id'],'fieldId':field['id']});
       selected=blocks.length-1;
@@ -633,7 +636,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
     _edit((){final item=blocks.removeAt(selected);blocks.insert(to,item);selected=to;});
   }
   void duplicateLayer(){
-    if(selected<0||selected>=blocks.length||blocks.length>=12)return;
+    if(selected<0||selected>=blocks.length||blocks.length>=32)return;
     _edit((){
       final item=Map<String,dynamic>.from(blocks[selected]);
       item['x']=((item['x'] as int)+4).clamp(0,100-(item['w'] as int)).toInt();
@@ -644,7 +647,12 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
   String blockLabel(Map b)=>switch(b['kind']){'image'=>'صورة','rectangle'=>'إطار','field'=>'حقل مرتبط',_=>b['text']?.toString()??'نص'};
   Widget freeCanvas(){
     final chosen=selected>=0&&selected<blocks.length?blocks[selected]:null;
-    final height=(t['canvasHeight'] as int).toDouble();
+    final a3=p['paper']=='a3',wide=p['landscape']==true;
+    final paperW=a3?841.89:595.28,paperH=a3?1190.55:841.89;
+    final margin=(t['margin'] as int).toDouble();
+    final printableWidth=(wide?paperH:paperW)-2*margin;
+    final printableHeight=(wide?paperW:paperH)-2*margin;
+    final designHeight=t['canvasFullPage']==true?printableHeight:(t['canvasHeight'] as int).toDouble();
     Widget coordinate(String k,String label,int min,int max){
       final b=chosen!;
       return ListTile(title:Text(label),trailing:Text(b[k].toString()),subtitle:Slider(value:(b[k] as int).toDouble(),min:min.toDouble(),max:max.toDouble(),onChanged:max==min?null:(v)=>_edit(()=>b[k]=v.round())));
@@ -652,9 +660,13 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
     return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Text('مساحة تصميم حرة — PDF',style:Theme.of(context).textTheme.titleMedium),
       const Text('اسحب النصوص والصور والإطارات والحقول المرتبطة بالسجلات فوق الجدول. ترتيب الطبقات يطبق في ملف PDF فقط.'),
-      number('canvasHeight','ارتفاع مساحة التصميم (نقطة)'),flag('canvasRepeat','تكرار التصميم أعلى جميع الصفحات'),flag('canvasSnap','محاذاة على شبكة ٥٪'),
+      flag('canvasFullPage','تصميم صفحة مستقلة كاملة قبل التقرير (PDF)'),
+      if(t['canvasFullPage']!=true)...[number('canvasHeight','ارتفاع مساحة التصميم (نقطة)'),flag('canvasRepeat','تكرار التصميم أعلى جميع الصفحات')],
+      if(t['canvasFullPage']==true)const Text('الصفحة الحرة تسبق التقرير الأصلي في PDF. Word وExcel يستخدمان مساحة الرأس المحددة سابقاً.'),
+      flag('canvasSnap','محاذاة على شبكة ٥٪'),
       LayoutBuilder(builder:(context,box){
         final width=box.maxWidth;
+        final height=width*designHeight/printableWidth;
         return SizedBox(height:height,child:Stack(clipBehavior:Clip.hardEdge,children:[
           Positioned.fill(child:DecoratedBox(decoration:BoxDecoration(border:Border.all(color:Theme.of(context).colorScheme.outline),color:Theme.of(context).colorScheme.surface))),
           if(t['canvasSnap']==true)...[
@@ -678,10 +690,10 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
         ]));
       }),
       Wrap(spacing:8,children:[
-        OutlinedButton.icon(onPressed:blocks.length>=12?null:()=>addBlock('text'),icon:const Icon(Icons.text_fields),label:const Text('نص')),
-        OutlinedButton.icon(onPressed:blocks.length>=12?null:choosePicture,icon:const Icon(Icons.add_photo_alternate_outlined),label:const Text('صورة')),
-        OutlinedButton.icon(onPressed:blocks.length>=12?null:chooseField,icon:const Icon(Icons.link),label:const Text('حقل بيانات')),
-        OutlinedButton.icon(onPressed:blocks.length>=12?null:()=>addBlock('rectangle'),icon:const Icon(Icons.crop_square),label:const Text('إطار')),
+        OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('text'),icon:const Icon(Icons.text_fields),label:const Text('نص')),
+        OutlinedButton.icon(onPressed:blocks.length>=32?null:choosePicture,icon:const Icon(Icons.add_photo_alternate_outlined),label:const Text('صورة')),
+        OutlinedButton.icon(onPressed:blocks.length>=32?null:chooseField,icon:const Icon(Icons.link),label:const Text('حقل بيانات')),
+        OutlinedButton.icon(onPressed:blocks.length>=32?null:()=>addBlock('rectangle'),icon:const Icon(Icons.crop_square),label:const Text('إطار')),
         if(chosen!=null)OutlinedButton.icon(onPressed:()=>_edit((){blocks.removeAt(selected);selected=-1;}),icon:const Icon(Icons.delete_outline),label:const Text('حذف العنصر')),
       ]),
       if(blocks.isNotEmpty)Wrap(spacing:6,runSpacing:6,children:[
@@ -690,7 +702,7 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
       if(chosen!=null)Wrap(spacing:6,children:[
         OutlinedButton.icon(onPressed:selected<blocks.length-1?()=>moveLayer(1):null,icon:const Icon(Icons.arrow_upward),label:const Text('إلى الأمام')),
         OutlinedButton.icon(onPressed:selected>0?()=>moveLayer(-1):null,icon:const Icon(Icons.arrow_downward),label:const Text('إلى الخلف')),
-        OutlinedButton.icon(onPressed:blocks.length<12?duplicateLayer:null,icon:const Icon(Icons.copy),label:const Text('نسخ العنصر')),
+        OutlinedButton.icon(onPressed:blocks.length<32?duplicateLayer:null,icon:const Icon(Icons.copy),label:const Text('نسخ العنصر')),
       ]),
       if(chosen!=null)...[
         if(chosen['kind']=='text')TextFormField(key:ObjectKey(chosen),initialValue:chosen['text'] as String,maxLength:100,onChanged:(v)=>_edit(()=>chosen['text']=v)),
@@ -727,6 +739,10 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
  expect((restoredPage['printTemplate'] as Map)['canvas'],t['canvas']);
  final pdf=await AdvancedFormsExport.pdf(p);
  expect(ascii.decode(pdf.take(4).toList()),'%PDF');
+ t['canvasFullPage']=true;
+ final cover=await AdvancedFormsExport.pdf(p);
+ expect(ascii.decode(cover.take(4).toList()),'%PDF');
+ expect(cover.length,greaterThan(0));
  (t['canvas'] as List).first['w']=101;
  expect(()=>AdvancedForms.validatePage(p),throwsFormatException);
  });
