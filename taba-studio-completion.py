@@ -868,7 +868,7 @@ s=replace(s,'  Future<void> scanOptions() async {','''  Future<void> identityStu
     }
   }
   Future<void> scanOptions() async {''')
-s=replace(s,"const SectionTitle('القوالب والطباعة'),Row(children:","const SectionTitle('القوالب والطباعة'),panel(title:'استوديو المستمسكات',icon:Icons.badge_outlined,color:const Color(0xff327a78),subtitle:'الوجهين • القياسات • الصور الشخصية',onTap:work(identityStudio)),const SizedBox(height:8),Row(children:")
+s=replace(s,"const SectionTitle('القوالب والطباعة'),Row(children:","const SectionTitle('القوالب والطباعة'),panel(title:'استوديو المستمسكات',icon:Icons.badge_outlined,color:const Color(0xff327a78),subtitle:'الوجهين • القياسات • الصور الشخصية',onTap:()=>run(identityStudio)),const SizedBox(height:8),Row(children:")
 write('lib/main.dart',s)
 
 s=(root/'lib/engine.dart').read_text()
