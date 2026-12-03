@@ -711,8 +711,8 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
       return ListTile(title:Text(label),trailing:Text(((b[k] as int)/100*(['x','w'].contains(k)?printableWidth:designHeight)*25.4/72).toStringAsFixed(1)+' مم'),subtitle:Slider(value:(b[k] as int).toDouble(),min:min.toDouble(),max:max.toDouble(),onChanged:max==min?null:(v)=>_edit(()=>b[k]=v.round())));
     }
     return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Text('مساحة تصميم حرة — PDF',style:Theme.of(context).textTheme.titleMedium),
-      const Text('اسحب النصوص والصور والإطارات والحقول المرتبطة بالسجلات فوق الجدول. ترتيب الطبقات يطبق في ملف PDF فقط.'),
+      Text('مساحة تصميم حرة — PDF / Word / Excel',style:Theme.of(context).textTheme.titleMedium),
+      const Text('اسحب النصوص والصور والإطارات والحقول المرتبطة بالسجلات والجداول والكسور. التصدير يحافظ على مواضع العناصر حسب إمكانات PDF وWord وExcel؛ تكرار التصميم في كل صفحة متاح في PDF فقط.'),
       flag('canvasFullPage','تصميم صفحة مستقلة كاملة قبل التقرير'),
       if(t['canvasFullPage']!=true)...[number('canvasHeight','ارتفاع مساحة التصميم (نقطة)'),flag('canvasRepeat','تكرار التصميم أعلى جميع الصفحات')],
       if(t['canvasFullPage']==true)const Text('تسبق مساحة التصميم التقرير الأصلي. PDF وWord يستخدمان صفحة مستقلة، وExcel يضيف فاصل طباعة بعد مساحة التصميم.'),
@@ -3799,7 +3799,14 @@ canvas_patch('tools/ModuleMigrationBridge.kt',"            if (call.method != \"
                                         }
                                     }
                                     val count=db.rawQuery("SELECT COUNT(*) FROM "+ident(name),null).use { c -> c.moveToFirst(); c.getLong(0) }
-                                    tables.add(mapOf("name" to name,"columns" to columns,"rows" to count))
+                                    val relations=mutableListOf<Map<String,Any?>>()
+                                    db.rawQuery("PRAGMA foreign_key_list("+ident(name)+")",null).use { f ->
+                                        while(f.moveToNext()){
+                                            require(relations.size<256) { "Too many relationships" }
+                                            relations.add(mapOf("table" to f.getString(2),"from" to f.getString(3),"to" to f.getString(4),"onDelete" to f.getString(6)))
+                                        }
+                                    }
+                                    tables.add(mapOf("name" to name,"columns" to columns,"rows" to count,"relations" to relations))
                                 }
                             }
                             mapOf("version" to db.version,"tables" to tables)
@@ -3815,6 +3822,13 @@ canvas_patch('tools/ModuleMigrationBridge.kt',"            if (call.method != \"
 canvas_patch('tools/ModuleMigrationBridge.kt','                            else -> error("Unsupported migration operation")',"""                            "createTable" -> {
                                 require(step.keys==setOf("op","table")) { "Invalid table definition" }
                                 "CREATE TABLE $table (id INTEGER PRIMARY KEY)"
+                            }
+                            "createRelatedTable" -> {
+                                require(step.keys==setOf("op","table","parent","parentColumn")) { "Invalid relationship definition" }
+                                val parent=ident(step["parent"])
+                                val parentColumn=ident(step["parentColumn"])
+                                require(step["table"]!=step["parent"]) { "Self relationship is not supported" }
+                                "CREATE TABLE $table (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES $parent ($parentColumn) ON DELETE RESTRICT)"
                             }
                             "createIndex" -> {
                                 require(step.keys==setOf("op","table","column","index")) { "Invalid index definition" }
@@ -3836,6 +3850,13 @@ canvas_patch('tools/ModuleMigrationBridge.kt',"                            sql.f
                             val before=counts()
                             sql.forEachIndexed { index, statement ->
                                 val step=steps[index] as Map<*,*>
+                                if(step["op"]=="createRelatedTable"){
+                                    val primary=mutableListOf<Pair<String,String>>()
+                                    db.rawQuery("PRAGMA table_info("+ident(step["parent"])+")",null).use { c ->
+                                        while(c.moveToNext())if(c.getInt(5)>0)primary.add(Pair(c.getString(1),c.getString(2)))
+                                    }
+                                    require(primary.size==1 && primary[0].first==step["parentColumn"] && primary[0].second.equals("INTEGER",ignoreCase=true)) { "Parent must have a single INTEGER primary key" }
+                                }
                                 if(step["op"]=="createIndex"){
                                     val columns=mutableSetOf<String>()
                                     db.rawQuery("PRAGMA table_info("+ident(step["table"])+")",null).use { c ->
@@ -3851,6 +3872,9 @@ canvas_patch('tools/ModuleMigrationBridge.kt',"                            sql.f
                             db.rawQuery("PRAGMA quick_check",null).use { require(it.moveToFirst() && it.getString(0)=="ok") { "Integrity check failed after migration" } }""")
 canvas_patch('tools/module_migrations.py',"        else: raise ValueError('unsupported migration operation')","""        elif s.get('op')=='createTable' and set(s)=={'op','table'}:
             ops.append(f'CREATE TABLE {ident(s["table"])} (id INTEGER PRIMARY KEY)')
+        elif s.get('op')=='createRelatedTable' and set(s)=={'op','table','parent','parentColumn'}:
+            if s['table']==s['parent']: raise ValueError('self relationship is not supported')
+            ops.append(f'CREATE TABLE {ident(s["table"])} (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES {ident(s["parent"])} ({ident(s["parentColumn"])}) ON DELETE RESTRICT)')
         elif s.get('op')=='createIndex' and set(s)=={'op','table','column','index'}:
             ops.append(f'CREATE INDEX {ident(s["index"])} ON {ident(s["table"])} ({ident(s["column"])})')
         else: raise ValueError('unsupported migration operation')""")
@@ -3860,6 +3884,9 @@ canvas_patch('tools/module_migrations.py',"            for sql in ops: db.execut
             if db.execute('PRAGMA foreign_key_check').fetchone() is not None: raise ValueError('existing foreign key violation')
             before=counts()
             for step,sql in zip(plan['steps'],ops):
+                if step['op']=='createRelatedTable':
+                    primary=[r for r in db.execute('PRAGMA table_info('+ident(step['parent'])+')') if r[5]>0]
+                    if len(primary)!=1 or primary[0][1]!=step['parentColumn'] or primary[0][2].upper()!='INTEGER': raise ValueError('parent must have one INTEGER primary key')
                 if step['op']=='createIndex':
                     columns={r[1] for r in db.execute('PRAGMA table_info('+ident(step['table'])+')')}
                     if step['column'] not in columns: raise sqlite3.OperationalError('Index column does not exist')
@@ -3886,14 +3913,16 @@ canvas_patch('lib/module_migration_page.dart',"String operation='addColumn',type
    if(schema==null)const Text('اختر قاعدة سليمة لعرض مخططها دون قراءة محتوى السجلات.'),
    for(final t in tables)ExpansionTile(title:Text(t['name'].toString()),subtitle:Text('${t['rows']} سجل • ${(t['columns'] as List).length} عمود'),children:[
      OutlinedButton.icon(onPressed:busy?null:()=>setState(()=>table.text=t['name'] as String),icon:const Icon(Icons.check),label:const Text('اختيار الجدول')),
-     for(final raw in t['columns'] as List)ListTile(title:Text(raw['name'].toString()),subtitle:Text('${raw['type']}${raw['pk']!=0?' • مفتاح أساسي':''}${raw['required']==true?' • إلزامي':''}'),onTap:busy?null:()=>setState((){table.text=t['name'] as String;column.text=raw['name'] as String;})),
+     for(final raw in t['columns'] as List)ListTile(title:Text(raw['name'].toString()),subtitle:Text('${raw['type']}${raw['pk']!=0?' • مفتاح أساسي':''}${raw['required']==true?' • إلزامي':''}'),onTap:busy?null:()=>setState((){if(operation=='createRelatedTable'){column.text=t['name'] as String;newColumn.text=raw['name'] as String;}else{table.text=t['name'] as String;column.text=raw['name'] as String;}})),
+     for(final rel in (t['relations'] as List? ?? []))ListTile(leading:const Icon(Icons.account_tree_outlined),title:Text("${rel['from']} → ${rel['table']}.${rel['to']??'PK'}"),subtitle:Text("علاقة فعلية • حذف: ${rel['onDelete']}")),
    ]),
  ])));""")
 canvas_patch('lib/module_migration_page.dart',"if(mounted)setState((){database=b;name=f.name;status='تم اختيار نسخة قاعدة البيانات';});","if(mounted){setState((){busy=true;schema=null;database=null;steps.clear();name=f.name;status='فحص المخطط...';});try{await inspect(b);if(mounted)setState(()=>database=b);}finally{if(mounted)setState(()=>busy=false);}}")
-canvas_patch('lib/module_migration_page.dart',"if(!valid.hasMatch(table.text.trim())||!valid.hasMatch(column.text.trim())||operation=='renameColumn'&&!valid.hasMatch(newColumn.text.trim()))","if(!valid.hasMatch(table.text.trim())||operation!='createTable'&&!valid.hasMatch(column.text.trim())||['renameColumn','createIndex'].contains(operation)&&!valid.hasMatch(newColumn.text.trim()))")
+canvas_patch('lib/module_migration_page.dart',"if(!valid.hasMatch(table.text.trim())||!valid.hasMatch(column.text.trim())||operation=='renameColumn'&&!valid.hasMatch(newColumn.text.trim()))","if(!valid.hasMatch(table.text.trim())||operation!='createTable'&&!valid.hasMatch(column.text.trim())||['renameColumn','createIndex','createRelatedTable'].contains(operation)&&!valid.hasMatch(newColumn.text.trim()))")
 canvas_patch('lib/module_migration_page.dart',"setState(()=>steps.add(operation=='addColumn'?{'op':operation,'table':table.text.trim(),'column':column.text.trim(),'type':type}:{'op':operation,'table':table.text.trim(),'from':column.text.trim(),'to':newColumn.text.trim()}));","""setState(()=>steps.add(switch(operation){
  'createTable'=>{'op':operation,'table':table.text.trim()},
  'createIndex'=>{'op':operation,'table':table.text.trim(),'column':column.text.trim(),'index':newColumn.text.trim()},
+ 'createRelatedTable'=>{'op':operation,'table':table.text.trim(),'parent':column.text.trim(),'parentColumn':newColumn.text.trim()},
  'addColumn'=>{'op':operation,'table':table.text.trim(),'column':column.text.trim(),'type':type},
  _=>{'op':operation,'table':table.text.trim(),'from':column.text.trim(),'to':newColumn.text.trim()}
  }));""")
@@ -3901,8 +3930,8 @@ canvas_patch('lib/module_migration_page.dart',"fileName:'module-db-before.mdsb'"
 canvas_patch('lib/module_migration_page.dart',"fileName:'module-db-v$b.sqlite'","fileName:'${scope}-db-v$b.sqlite'")
 canvas_patch('lib/module_migration_page.dart',"OutlinedButton(onPressed:busy?null:pick,child:Text(name.isEmpty?'اختيار قاعدة البيانات':name)),","""DropdownButtonFormField<String>(initialValue:scope,decoration:const InputDecoration(labelText:'القسم صاحب القاعدة'),items:[for(final e in scopes.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:busy?null:(v){if(v!=null)setState((){scope=v;schema=null;database=null;steps.clear();name='';status='';});}),
  OutlinedButton(onPressed:busy?null:pick,child:Text(name.isEmpty?'اختيار قاعدة البيانات':name)),schemaView(),""")
-canvas_patch('lib/module_migration_page.dart',"DropdownMenuItem(value:'renameColumn',child:Text('إعادة تسمية عمود'))]","DropdownMenuItem(value:'renameColumn',child:Text('إعادة تسمية عمود')),DropdownMenuItem(value:'createTable',child:Text('إنشاء جدول بمعرف أساسي')),DropdownMenuItem(value:'createIndex',child:Text('إنشاء فهرس للبحث'))]")
-canvas_patch('lib/module_migration_page.dart',"TextField(controller:column,decoration:const InputDecoration(labelText:'اسم العمود')),if(operation=='renameColumn')TextField(controller:newColumn,decoration:const InputDecoration(labelText:'اسم العمود الجديد'))else DropdownButton<String>","if(operation!='createTable')TextField(controller:column,decoration:const InputDecoration(labelText:'اسم العمود')),if(['renameColumn','createIndex'].contains(operation))TextField(controller:newColumn,decoration:InputDecoration(labelText:operation=='createIndex'?'اسم الفهرس':'اسم العمود الجديد'))else if(operation=='addColumn')DropdownButton<String>")
+canvas_patch('lib/module_migration_page.dart',"DropdownMenuItem(value:'renameColumn',child:Text('إعادة تسمية عمود'))]","DropdownMenuItem(value:'renameColumn',child:Text('إعادة تسمية عمود')),DropdownMenuItem(value:'createTable',child:Text('إنشاء جدول بمعرف أساسي')),DropdownMenuItem(value:'createIndex',child:Text('إنشاء فهرس للبحث')),DropdownMenuItem(value:'createRelatedTable',child:Text('إنشاء جدول تابع بعلاقة فعلية'))]")
+canvas_patch('lib/module_migration_page.dart',"TextField(controller:column,decoration:const InputDecoration(labelText:'اسم العمود')),if(operation=='renameColumn')TextField(controller:newColumn,decoration:const InputDecoration(labelText:'اسم العمود الجديد'))else DropdownButton<String>","if(operation=='createRelatedTable')const Text('اكتب اسم الجدول الجديد، ثم اختر الجدول الأب ومفتاحه الأساسي INTEGER. يُنشأ parent_id إلزامي ويرفض حذف الأب المرتبط.'),if(operation!='createTable')TextField(controller:column,decoration:InputDecoration(labelText:operation=='createRelatedTable'?'اسم الجدول الأب':'اسم العمود')),if(['renameColumn','createIndex','createRelatedTable'].contains(operation))TextField(controller:newColumn,decoration:InputDecoration(labelText:operation=='createRelatedTable'?'المفتاح الأساسي للأب':operation=='createIndex'?'اسم الفهرس':'اسم العمود الجديد'))else if(operation=='addColumn')DropdownButton<String>")
 # Both bridges validate that existing row counts are preserved. Test additive
 # operations, including rollback after an invalid index, on actual SQLite.
 canvas_patch('tools/test_module_tools.py',"if __name__=='__main__':unittest.main()",""" def test_additive_schema(self):
@@ -3922,6 +3951,25 @@ canvas_patch('tools/test_module_tools.py',"if __name__=='__main__':unittest.main
    with sqlite3.connect(db) as c:
     self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],2)
     self.assertEqual(c.execute("SELECT count(*) FROM sqlite_master WHERE name='notes'").fetchone()[0],0)
+ def test_create_real_foreign_key(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d); db=p/'source.db'
+   with sqlite3.connect(db) as c:
+    c.execute('CREATE TABLE students(id INTEGER PRIMARY KEY)')
+    c.execute('INSERT INTO students VALUES(1)')
+    c.execute('PRAGMA user_version=1')
+   migrate(db,{'from':1,'to':2,'steps':[{'op':'createRelatedTable','table':'attendance','parent':'students','parentColumn':'id'}]},p/'before.db')
+   with sqlite3.connect(db) as c:
+    c.execute('PRAGMA foreign_keys=ON')
+    c.execute('INSERT INTO attendance VALUES(1,1)')
+    self.assertEqual(c.execute('PRAGMA foreign_key_list(attendance)').fetchone()[2:5],('students','parent_id','id'))
+    with self.assertRaises(sqlite3.IntegrityError): c.execute('INSERT INTO attendance VALUES(2,999)')
+    with self.assertRaises(sqlite3.IntegrityError): c.execute('DELETE FROM students WHERE id=1')
+   with self.assertRaises(ValueError):
+    migrate(db,{'from':2,'to':3,'steps':[{'op':'createRelatedTable','table':'invalid','parent':'attendance','parentColumn':'parent_id'}]},p/'before2.db')
+   with sqlite3.connect(db) as c:
+    self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],2)
+    self.assertEqual(c.execute("SELECT count(*) FROM sqlite_master WHERE name='invalid'").fetchone()[0],0)
  def test_reject_orphaned_relationship(self):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d); db=p/'source.db'
