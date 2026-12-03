@@ -775,3 +775,207 @@ write('lib/editor.dart',s)
 s=(root/'pubspec.yaml').read_text()
 s=replace(s,'version: 2.0.0-dev.3+10','version: 2.0.0-dev.4+11')
 write('pubspec.yaml',s)
+
+
+# Studio 2.1: selected scanner, crop, enhancement and identity workflows.
+s=(root/'lib/scanner.dart').read_text()
+s=replace(s,'final bool useSystem;','final bool useSystem;\n  final List<Uint8List> pages;')
+s=replace(s,'const ScanCapture(this.bytes):useSystem=false;','const ScanCapture(this.bytes):useSystem=false,pages=const [];\n  const ScanCapture.batch(this.pages):bytes=null,useSystem=false;')
+s=replace(s,'const ScanCapture.systemCamera():bytes=null,useSystem=true;','const ScanCapture.systemCamera():bytes=null,useSystem=true,pages=const [];')
+s=replace(s,'final bool document;','final bool document,batch;')
+s=replace(s,'required this.document});','required this.document,this.batch=false});')
+s=replace(s,'int stable=0,epoch=0;','''int stable=0,epoch=0;
+  final captures=<Uint8List>[];
+  int capturedBytes=0;
+  bool awaitNewPage=false;
+  void finishBatch(){
+    if(capturing||captures.isEmpty)return;
+    Navigator.pop(context,ScanCapture.batch(List.of(captures)));
+  }
+  void removeLast(){
+    if(capturing||captures.isEmpty)return;
+    setState((){capturedBytes-=captures.removeLast().length;awaitNewPage=false;stable=0;});
+  }''')
+s=replace(s,'final ready=quality.document&&!quality.blurred;','''if(awaitNewPage&&(!quality.document||diff>12)){awaitNewPage=false;stable=0;}
+    final ready=quality.document&&!quality.blurred&&!awaitNewPage;''')
+s=replace(s,"status=quality.dark?'زد الإضاءة'","status=awaitNewPage?'أبعد الصفحة السابقة وضع صفحة جديدة':quality.dark?'زد الإضاءة'")
+s=replace(s,'if(!mounted)return;accepted=true;Navigator.pop(context,ScanCapture(bytes));','''if(!mounted)return;
+      if(widget.batch){
+        if(captures.length>=12||capturedBytes+bytes.length>90*1024*1024){
+          setState(()=>status='بلغت حد الدفعة؛ اعتمد الصفحات ثم ابدأ دفعة أخرى');
+          return;
+        }
+        setState((){captures.add(bytes);capturedBytes+=bytes.length;awaitNewPage=true;status='تم التقاط الصفحة '+captures.length.toString();});
+      }else{accepted=true;Navigator.pop(context,ScanCapture(bytes));}''')
+s=replace(s,'if(mounted&&!accepted){setState((){capturing=false;stable=0;previous=null;});await startStream();}','if(mounted&&!accepted){setState((){capturing=false;stable=0;if(!awaitNewPage)previous=null;});await startStream();}')
+s=replace(s,'if(awaitNewPage&&(!quality.document||diff>12))','if(awaitNewPage&&(!quality.document||(previous!=null&&diff>12)))')
+# Keep manual capture possible, but prevent duplicate auto-capture until the page changes.
+s=replace(s,'if(c==null||capturing||!c.value.isInitialized)return;','if(c==null||capturing||!c.value.isInitialized)return;\n    if(widget.batch&&(captures.length>=12||capturedBytes>=90*1024*1024)){setState(()=>status=\'اعتمد الدفعة الحالية أولاً\');return;}')
+s=replace(s,"if(capturing)const LinearProgressIndicator(),","""if(capturing)const LinearProgressIndicator(),
+      if(widget.batch)Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Row(children:[
+        Expanded(child:Text('الصفحات الملتقطة: '+captures.length.toString()+' / 12')),
+        IconButton(tooltip:'حذف آخر التقاط',onPressed:capturing||captures.isEmpty?null:removeLast,icon:const Icon(Icons.delete_outline)),
+        FilledButton(onPressed:capturing||captures.isEmpty?null:finishBatch,child:const Text('اعتماد الدفعة'))
+      ])),""")
+# Do not switch camera while a captured batch would be lost.
+s=s.replace(s,"onPressed:capturing?null:()=>Navigator.pop(context,const ScanCapture.systemCamera())","onPressed:capturing||captures.isNotEmpty?null:()=>Navigator.pop(context,const ScanCapture.systemCamera())") if s.count("onPressed:capturing?null:()=>Navigator.pop(context,const ScanCapture.systemCamera())")==1 else s.replace("onPressed:capturing?null:()=>Navigator.pop(context,const ScanCapture.systemCamera())","onPressed:capturing||captures.isNotEmpty?null:()=>Navigator.pop(context,const ScanCapture.systemCamera())")
+write('lib/scanner.dart',s)
+s=(root/'lib/main.dart').read_text()
+s=replace(s,'document:mode!=ScanMode.photo&&mode!=ScanMode.original&&mode!=ScanMode.book)))','document:mode!=ScanMode.photo&&mode!=ScanMode.original&&mode!=ScanMode.book,batch:mode==ScanMode.batch)))')
+s=replace(s,'Uint8List? bytes=captured.bytes;','''if(captured.pages.isNotEmpty){
+        for(final bytes in captured.pages){
+          if(!mounted)return;
+          try{await addSource(bytes,crop:crop,mode:mode);}catch(e){toast('تعذر معالجة إحدى الصفحات: $e');}
+        }
+        return;
+      }
+      Uint8List? bytes=captured.bytes;''')
+s=replace(s,'  Future<void> scanOptions() async {','''  Future<void> identityStudio()async{
+    var name=presets.keys.first;
+    var mode='faces';
+    var copies=1;
+    final accepted=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
+      title:const Text('استوديو المستمسكات'),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        DropdownButtonFormField<String>(initialValue:name,isExpanded:true,decoration:const InputDecoration(labelText:'نوع المستمسك'),items:[for(final k in presets.keys)DropdownMenuItem(value:k,child:Text(k,overflow:TextOverflow.ellipsis))],onChanged:(v){if(v!=null)update(()=>name=v);}),
+        const SizedBox(height:8),Text('القياس: '+presets[name]![0].toString()+' × '+presets[name]![1].toString()+' ملم',textDirection:TextDirection.ltr),
+        RadioGroup<String>(groupValue:mode,onChanged:(v){if(v!=null)update(()=>mode=v);},child:Column(children:[
+          RadioListTile(value:'faces',title:const Text('تصوير الوجهين'),subtitle:const Text('أمامي ثم خلفي'),contentPadding:EdgeInsets.zero),
+          RadioListTile(value:'gallery',title:const Text('استيراد مستمسكات'),contentPadding:EdgeInsets.zero),
+          RadioListTile(value:'photo',title:const Text('صورة شخصية وتكرارها'),contentPadding:EdgeInsets.zero)
+        ])),
+        if(mode=='photo')DropdownButtonFormField<int>(initialValue:copies,decoration:const InputDecoration(labelText:'عدد النسخ'),items:[for(final n in [1,2,4,6,8,12,16,24])DropdownMenuItem(value:n,child:Text('$n'))],onChanged:(v){if(v!=null)update(()=>copies=v);}),
+        const SizedBox(height:8),const Text('سيُنشأ مشروع مستقل على A4. راجع القياس والطباعة بالحجم الفعلي.')
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('بدء المشروع'))]
+    )));
+    if(accepted!=true||!mounted)return;
+    final d=presets[name]!;
+    final paper=Paper(cardW:d[0],cardH:d[1]);
+    if(!paper.valid){toast('القياس لا يناسب الورقة');return;}
+    final project=Project(id:newId(),name:name,paper:paper);
+    await v.save(project);archives=[project,...archives];await openProject(project);
+    if(!mounted)return;
+    if(mode=='faces'){await camera(mode:ScanMode.idCard);}
+    else if(mode=='gallery'){await importPhotos();}
+    else{
+      final file=await ImagePicker().pickImage(source:ImageSource.gallery);
+      if(file==null||!mounted)return;
+      await addSource(await file.readAsBytes(),crop:true,mode:ScanMode.photo);
+      if(!mounted||p.pieces.isEmpty)return;
+      final original=p.pieces.first;
+      if(copies>1)await commit(p.copy(pieces:[original,for(var i=1;i<copies;i++)original.copy(id:newId())]));
+    }
+  }
+  Future<void> scanOptions() async {''')
+s=replace(s,"const SectionTitle('القوالب والطباعة'),Row(children:","const SectionTitle('القوالب والطباعة'),panel(title:'استوديو المستمسكات',icon:Icons.badge_outlined,color:const Color(0xff327a78),subtitle:'الوجهين • القياسات • الصور الشخصية',onTap:work(identityStudio)),const SizedBox(height:8),Row(children:")
+write('lib/main.dart',s)
+
+s=(root/'lib/engine.dart').read_text()
+s+='''
+// Crop aspect ratios are expressed in physical image pixels, not normalized coordinates.
+List<double> ratioQuad(List<double> q,int width,int height,double ratio){
+  if(!validQuad(q)||width<2||height<2||!ratio.isFinite||ratio<=0)return List.of(q);
+  final xs=[q[0],q[2],q[4],q[6]],ys=[q[1],q[3],q[5],q[7]];
+  final l=xs.reduce(math.min),r=xs.reduce(math.max),t=ys.reduce(math.min),b=ys.reduce(math.max);
+  final cx=(l+r)/2,cy=(t+b)/2;
+  final w=math.min(r-l,(b-t)*height*ratio/width),h=w*width/(height*ratio);
+  final result=[cx-w/2,cy-h/2,cx+w/2,cy-h/2,cx+w/2,cy+h/2,cx-w/2,cy+h/2];
+  return validQuad(result)?result:List.of(q);
+}
+const enhancementProfiles=<String,EditSpec>{
+  'تبييض الورق':EditSpec(shadow:true,cleanup:.75,contrast:1.10),
+  'النص الباهت':EditSpec(shadow:true,ink:.45,contrast:1.24,sharpness:.18),
+  'القلم الرصاص':EditSpec(shadow:true,shadowStrength:.65,contrast:1.35,sharpness:.30,ink:.25),
+  'وثائق قديمة':EditSpec(shadow:true,warmth:-.15,saturation:.72,cleanup:.35,contrast:1.10),
+  'الأختام الملونة':EditSpec(shadow:true,shadowStrength:.40,saturation:1.12,contrast:1.06),
+  'الأصل':EditSpec()
+};
+'''
+write('lib/engine.dart',s)
+s=(root/'lib/editor.dart').read_text()
+s=replace(s,"import 'dart:async';","import 'dart:async';\nimport 'dart:convert';\nimport 'package:flutter_secure_storage/flutter_secure_storage.dart';")
+s=replace(s,'bool previewWorking=false;String? previewError;','''bool previewWorking=false;String? previewError;
+  static const profileStorage=FlutterSecureStorage();
+  static const profileKey='taba-custom-enhancements-v1';
+  final customProfiles=<String,EditSpec>{};
+  Future<void> loadProfiles()async{
+    try{
+      final raw=await profileStorage.read(key:profileKey);
+      if(raw==null||!mounted)return;
+      final map=jsonDecode(raw) as Map<String,dynamic>;
+      setState((){for(final e in map.entries)customProfiles[e.key]=EditSpec.fromJson(Map<String,dynamic>.from(e.value as Map));});
+    }catch(_){}
+  }
+  Future<void> saveProfile()async{
+    final c=TextEditingController();
+    final name=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('حفظ قالب تحسين'),content:TextField(controller:c,maxLength:40,decoration:const InputDecoration(labelText:'اسم القالب')),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(ctx,c.text.trim()),child:const Text('حفظ'))]));
+    c.dispose();
+    if(!mounted||name==null||name.isEmpty)return;
+    if(customProfiles.length>=20&&!customProfiles.containsKey(name)){setState(()=>previewError='الحد الأقصى ٢٠ قالباً');return;}
+    final next={...customProfiles,name:const EditSpec().toneFrom(spec)};
+    try{await profileStorage.write(key:profileKey,value:jsonEncode(next.map((k,v)=>MapEntry(k,v.toJson()))));if(mounted)setState(()=>customProfiles[name]=next[name]!);}
+    catch(e){if(mounted)setState(()=>previewError='تعذر حفظ القالب: $e');}
+  }
+  Future<void> deleteProfile(String name)async{
+    final next=Map<String,EditSpec>.of(customProfiles)..remove(name);
+    try{await profileStorage.write(key:profileKey,value:jsonEncode(next.map((k,v)=>MapEntry(k,v.toJson()))));if(mounted)setState(()=>customProfiles.remove(name));}
+    catch(e){if(mounted)setState(()=>previewError='تعذر حذف القالب: $e');}
+  }
+  void chooseRatio(double ratio){
+    final img=image;if(img==null)return;
+    changeSpec(()=>spec=spec.copy(quad:ratioQuad(spec.quad,img.width,img.height,ratio)));
+    manual();
+  }
+  Widget ratioTools()=>Card(child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    const Text('نسب القص بالقياسات',style:TextStyle(fontWeight:FontWeight.bold)),
+    const Text('تطبيق إطار مستطيل بالنسب المحددة؛ يمكنك تعديل الحدود بعد ذلك.'),
+    Wrap(spacing:6,children:[for(final r in const [('١:١',1.0),('٣:٤',.75),('٢:٣',2/3),('A4',210/297),('هوية',85.6/54),('١٦:٩',16/9)])ActionChip(label:Text(r.$1),onPressed:busy||image==null?null:()=>chooseRatio(r.$2))])
+  ])));
+  Widget profileTools()=>Card(child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    const Text('مختبر التحسين · قوالب المعالجة',style:TextStyle(fontWeight:FontWeight.bold)),
+    const Text('تُطبق إعدادات الألوان فقط مع إبقاء القص والأقنعة الحالية.'),
+    Wrap(spacing:6,runSpacing:4,children:[for(final entry in enhancementProfiles.entries)ActionChip(label:Text(entry.key),onPressed:busy?null:()=>changeSpec(()=>spec=spec.toneFrom(entry.value)))]),
+    for(final entry in customProfiles.entries)ListTile(contentPadding:EdgeInsets.zero,title:Text(entry.key),onTap:busy?null:()=>changeSpec(()=>spec=spec.toneFrom(entry.value)),trailing:IconButton(tooltip:'حذف القالب',onPressed:busy?null:()=>deleteProfile(entry.key),icon:const Icon(Icons.delete_outline))),
+    OutlinedButton.icon(onPressed:busy?null:saveProfile,icon:const Icon(Icons.bookmark_add_outlined),label:const Text('حفظ إعداداتي كقالب'))
+  ])));''')
+s=replace(s,'@override void initState(){super.initState();_init();}','@override void initState(){super.initState();_init();unawaited(loadProfiles());}')
+s=replace(s,'List<Widget> advancedTools(BuildContext context)=>[if(!widget.adjustOnly)OutlinedButton.icon','List<Widget> advancedTools(BuildContext context)=>[if(!widget.adjustOnly)ratioTools(),profileTools(),if(!widget.adjustOnly)OutlinedButton.icon')
+write('lib/editor.dart',s)
+
+write('test/studio_21_test.dart','''import 'package:flutter_test/flutter_test.dart';
+import 'package:taba/engine.dart';
+import 'package:taba/model.dart';
+import 'package:taba/scanner.dart';
+import 'dart:typed_data';
+void main(){
+  test('crop ratios use image pixel dimensions',(){
+    final q=ratioQuad(fullQuad,1200,800,1);
+    expect(validQuad(q),isTrue);
+    expect((q[2]-q[0])*1200/((q[5]-q[1])*800),closeTo(1,.00001));
+    expect(q[0],greaterThan(0));
+  });
+  test('enhancement templates preserve geometry and round trip',(){
+    final base=EditSpec(quad:[.1,.1,.8,.1,.8,.8,.1,.8],angle:90);
+    for(final preset in enhancementProfiles.values){
+      final edited=base.toneFrom(preset);
+      final restored=EditSpec.fromJson(edited.toJson());
+      expect(restored.quad,base.quad);
+      expect(restored.angle,90);
+      expect(restored.shadow,preset.shadow);
+    }
+  });
+  test('batch capture returns all selected images in order',(){
+    final first=Uint8List.fromList([1]),second=Uint8List.fromList([2]);
+    final result=ScanCapture.batch([first,second]);
+    expect(result.pages,[first,second]);expect(result.useSystem,isFalse);
+  });
+  test('actual size ID faces fit on one sheet',(){
+    final p=Project(id:'p',name:'id',pieces:[const Piece(id:'a',source:'a',result:'a'),const Piece(id:'b',source:'b',result:'b')]);
+    expect(p.pageCount,1);expect(p.layout.first.w,85.6);expect(p.layout.last.h,54);expect(p.fits,isTrue);
+  });
+}
+''')
+s=(root/'pubspec.yaml').read_text()
+s=replace(s,'version: 2.0.0-dev.4+11','version: 2.1.0-dev.1+12')
+write('pubspec.yaml',s)
