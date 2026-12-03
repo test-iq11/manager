@@ -4387,3 +4387,65 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio phase 4: searchable multi-selection and atomic visual transactions integrated.')
+
+# Phase 4: show actual linked record values and bounded image previews directly
+# on the free print canvas, with the same visibility contract as the exporters.
+canvas_patch('lib/print_media.dart',"""  static List<ReportMedia> read(Map page){""","""  static Object? canvasValue(Map page,Map template,Map block){
+    final fields=AdvancedForms.maps(page['fields']);
+    final matching=fields.where((f)=>f['id']==block['fieldId']);
+    if(matching.isEmpty)return null;
+    final field=matching.first;
+    if(field['hidden']==true||PrintTemplate.column(template,field)['hide']==true)return null;
+    final rows=AdvancedForms.maps(page['rows']).where((r)=>r['id']==block['rowId']);
+    if(rows.isEmpty)return null;
+    final values=rows.first['values'] as Map;
+    if(!AdvancedForms.visible(field,values,fields))return null;
+    final value=AdvancedForms.value(field,values,fields);
+    if(block['kind']=='field'&&['image','file','attachment'].contains(field['type']))return null;
+    if(block['kind']=='image'&&(template['includeImages']!=true||value is! Map||!['file','image'].contains(value['kind'])))return null;
+    return value;
+  }
+  static Uint8List? canvasImage(Object? value){
+    if(value is! Map)return null;
+    try{
+      AdvancedForms.validateStored(value);
+      final media=ReportMedia(0,0,'',value['name'] as String,base64Decode(value['data'] as String),value['kind'] as String);
+      final d=media.dimensions;
+      if(d==null||d.$1<=0||d.$2<=0||d.$1*d.$2>12000000)return null;
+      return media.bytes;
+    }catch(_){return null;}
+  }
+  static List<ReportMedia> read(Map page){""")
+canvas_patch('lib/print_template_page.dart',"""  Widget blockPreview(Map b){
+    if(b['kind']=='image')return const Icon(Icons.image_outlined);""","""  final canvasImages=<(String,String),Uint8List?>{};
+  Widget blockPreview(Map b){
+    if(b['kind']=='image'){
+      final value=ReportMedia.canvasValue(p,t,b);
+      if(value==null)return const Text('الصورة غير متاحة',maxLines:2,overflow:TextOverflow.ellipsis);
+      final key=(b['rowId'] as String,b['fieldId'] as String);
+      // Source records do not change inside this editor. Recheck visibility
+      // on every build, but decode stored bytes only once for a linked cell.
+      final bytes=canvasImages.putIfAbsent(key,()=>ReportMedia.canvasImage(value));
+      if(bytes==null)return const Text('صورة غير صالحة',maxLines:2);
+      return Image.memory(bytes,fit:BoxFit.contain,cacheWidth:240,errorBuilder:(_,__,___)=>const Icon(Icons.broken_image_outlined));
+    }
+    if(b['kind']=='field'){
+      final value=ReportMedia.canvasValue(p,t,b);
+      final align=switch(b['align']){'left'=>TextAlign.left,'right'=>TextAlign.right,_=>TextAlign.center};
+      return SizedBox(width:double.infinity,child:Text(value==null?'الحقل غير متاح':AdvancedForms.display(value),maxLines:3,textAlign:align,overflow:TextOverflow.ellipsis));
+    }""")
+canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do not embed images silently'",""" test('canvas preview uses real linked content and never reveals hidden media',(){
+   final p=mediaPage(),t=p['printTemplate'] as Map;
+   final picture={'kind':'image','rowId':'row_001','fieldId':'photo'};
+   final value=ReportMedia.canvasValue(p,t,picture);
+   expect(ReportMedia.canvasImage(value),isNotNull);
+   expect(ReportMedia.canvasValue(p,t,{...picture,'fieldId':'hidden_photo'}),isNull);
+   expect(ReportMedia.canvasImage(ReportMedia.canvasValue(p,t,{...picture,'fieldId':'file_data'})),isNull);
+   expect(ReportMedia.canvasValue(p,{...t,'includeImages':false},picture),isNull);
+   expect(ReportMedia.canvasValue(p,{...t,'columns':{'photo':{'width':3,'label':'','hide':true}}},picture),isNull);
+   (p['fields'] as List).add({'id':'label','label':'الاسم','type':'text','required':false,'hidden':false});
+   ((p['rows'] as List).first['values'] as Map)['label']='قيمة فعلية';
+   expect(ReportMedia.canvasValue(p,t,{'kind':'field','rowId':'row_001','fieldId':'label'}),'قيمة فعلية');
+ });
+ test('old profiles do not embed images silently'""")
+print('Studio phase 4: real visible linked fields and cached bounded images in free print canvas.')
