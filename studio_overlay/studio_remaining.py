@@ -3786,7 +3786,7 @@ canvas_patch('tools/ModuleMigrationBridge.kt',"            if (call.method != \"
                         val report=SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
                             db.rawQuery("PRAGMA quick_check",null).use { require(it.moveToFirst() && it.getString(0)=="ok") { "Integrity check failed" } }
                             val tables=mutableListOf<Map<String,Any?>>()
-                            db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",null).use { cursor ->
+                            db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name",null).use { cursor ->
                                 while(cursor.moveToNext()) {
                                     require(tables.size<128) { "Too many tables" }
                                     val name=cursor.getString(0)
@@ -3823,7 +3823,7 @@ canvas_patch('tools/ModuleMigrationBridge.kt','                            else 
                             else -> error("Unsupported migration operation")""")
 canvas_patch('tools/ModuleMigrationBridge.kt',"                            sql.forEach { db.execSQL(it) }", """                            fun counts(): Map<String,Long> {
                                 val output=mutableMapOf<String,Long>()
-                                db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",null).use { c ->
+                                db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'",null).use { c ->
                                     while(c.moveToNext()){
                                         val name=c.getString(0)
                                         require(identifier.matches(name)) { "Unsupported table name; migration cancelled" }
@@ -3833,7 +3833,17 @@ canvas_patch('tools/ModuleMigrationBridge.kt',"                            sql.f
                                 return output
                             }
                             val before=counts()
-                            sql.forEach { db.execSQL(it) }
+                            sql.forEachIndexed { index, statement ->
+                                val step=steps[index] as Map<*,*>
+                                if(step["op"]=="createIndex"){
+                                    val columns=mutableSetOf<String>()
+                                    db.rawQuery("PRAGMA table_info("+ident(step["table"])+")",null).use { c ->
+                                        while(c.moveToNext())columns.add(c.getString(1))
+                                    }
+                                    require(columns.contains(step["column"])) { "Index column does not exist" }
+                                }
+                                db.execSQL(statement)
+                            }
                             val after=counts()
                             require(before.all { (name,count) -> after[name]==count }) { "Existing table row counts changed" }""")
 canvas_patch('tools/module_migrations.py',"        else: raise ValueError('unsupported migration operation')","""        elif s.get('op')=='createTable' and set(s)=={'op','table'}:
@@ -3842,10 +3852,14 @@ canvas_patch('tools/module_migrations.py',"        else: raise ValueError('unsup
             ops.append(f'CREATE INDEX {ident(s["index"])} ON {ident(s["table"])} ({ident(s["column"])})')
         else: raise ValueError('unsupported migration operation')""")
 canvas_patch('tools/module_migrations.py',"            for sql in ops: db.execute(sql)","""            def counts():
-                tables=db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
+                tables=db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'").fetchall()
                 return {name:db.execute('SELECT COUNT(*) FROM '+ident(name)).fetchone()[0] for (name,) in tables}
             before=counts()
-            for sql in ops: db.execute(sql)
+            for step,sql in zip(plan['steps'],ops):
+                if step['op']=='createIndex':
+                    columns={r[1] for r in db.execute('PRAGMA table_info('+ident(step['table'])+')')}
+                    if step['column'] not in columns: raise sqlite3.OperationalError('Index column does not exist')
+                db.execute(sql)
             after=counts()
             if any(after.get(k)!=v for k,v in before.items()): raise ValueError('existing row counts changed')""")
 # The UI continues to use the same encrypted pre-migration copy and native
