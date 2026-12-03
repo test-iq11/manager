@@ -1266,7 +1266,7 @@ canvas_patch('lib/native_preview/schedule_lab.dart',"      const SizedBox(height
       if(custom!=null)...[Text('السيناريو المخصص: ${sectionRows.length} شعبة • ${teacherRows.length} معلم • ${names.length} مادة'),TextButton(onPressed:busy?null:()=>change(()=>scenario=null),child:const Text('استخدام النموذج المبسط بدلاً منه'))],
       if(custom==null)...[
       const SizedBox(height:10),const Text('أيام المدرسة التجريبية'),""")
-canvas_patch('lib/native_preview/schedule_lab.dart',"      DropdownButtonFormField<String>(initialValue:preference","      ],DropdownButtonFormField<String>(initialValue:preference")
+canvas_patch('lib/native_preview/schedule_lab.dart',"      NativeElement(id:'native/schedule/preference',","      ],NativeElement(id:'native/schedule/preference',")
 canvas_patch('lib/native_preview/schedule_lab.dart',"        for(var section=1;section<=(twoSections?2:1);section++)...[","        for(final section in sectionRows)...[")
 canvas_patch('lib/native_preview/schedule_lab.dart',"Text('شعبة ${section==1?\"أ\":\"ب\"}',style:Theme.of(context).textTheme.titleMedium),","Text('شعبة ${section['name']}${section['grade']!=null?' • '+ScheduleScenario.grades[(section['grade'] as int)-1]:''}',style:Theme.of(context).textTheme.titleMedium),")
 canvas_patch('lib/native_preview/schedule_lab.dart',"p['section_id']==section&&p['day_id']==day&&p['slot_id']==slot","p['section_id']==section['id']&&p['day_id']==day&&p['slot_id']==slot")
