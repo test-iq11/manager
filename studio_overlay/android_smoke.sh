@@ -30,7 +30,8 @@ path, package, expected = sys.argv[1:]
 nodes = ET.parse(path).iter("node")
 sys.exit(not any(
     node.get("package") == package
-    and expected in (node.get("text"), node.get("content-desc"))
+    and any(expected in node.get(attribute, "").splitlines()
+            for attribute in ("text", "content-desc"))
     for node in nodes
 ))
 PY
@@ -56,7 +57,8 @@ import xml.etree.ElementTree as ET
 path, package = sys.argv[1:]
 for node in ET.parse(path).iter("node"):
     label = node.get("text") or node.get("content-desc") or ""
-    if node.get("package") == package and label.splitlines()[0:1] == ["الأقسام"]:
+    if (node.get("package") == package and node.get("clickable") == "true"
+            and label.splitlines()[0:1] == ["الأقسام"]):
         bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
         if bounds:
             left, top, right, bottom = map(int, bounds.groups())
