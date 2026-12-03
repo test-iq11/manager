@@ -8,6 +8,36 @@ Map<String,dynamic> sample()=>AdvancedForms.page('درجات')..['fields']=[
 ];
 Map<String,dynamic> action(String a,Map<String,dynamic> extra)=>{'action':a,'mode':'all','conditions':<dynamic>[],...extra};
 void main(){
+  test('save and delete rules use conditional fields only while visible', () {
+    final page = sample();
+    AdvancedForms.maps(page['fields']).first['condition'] = {
+      'field': 'weight', 'op': 'greater', 'value': '1', 'action': 'show',
+    };
+    final scoreCondition = {'field': 'score', 'op': 'gt', 'value': '50'};
+    page[RowWorkflow.key] = [
+      action('copy', {'target': 'result', 'source': 'score',
+        'conditions': [scoreCondition]}),
+      action('block', {'event': 'delete', 'message': 'درجة معتمدة',
+        'conditions': [scoreCondition]}),
+      action('notice', {'event': 'delete', 'message': 'درجة دون الحد',
+        'conditions': [{'mode': 'all', 'negate': true, 'conditions': [scoreCondition]}],
+        'otherwise': action('notice', {'message': 'درجة فوق الحد'})}),
+    ];
+    final values = <String, dynamic>{'score': 70, 'weight': 2, 'result': 0};
+    expect(RowWorkflow.run(page, values).values['result'], 70);
+    expect(() => RowWorkflow.run(page, values, event: 'delete'), throwsFormatException);
+    final hidden = {...values, 'weight': 1};
+    expect(RowWorkflow.run(page, hidden).values, hidden);
+    expect(RowWorkflow.run(page, hidden, event: 'delete').messages, isEmpty);
+    expect(RowWorkflow.run(page, {...values, 'score': 20}, event: 'delete').messages,
+        ['درجة دون الحد']);
+    expect(values['result'], 0);
+
+    page[RowWorkflow.key] = [action('copy', {'target': 'result', 'source': 'score'})];
+    expect(() => RowWorkflow.run(page, hidden), throwsFormatException);
+    page[RowWorkflow.key] = [action('set', {'target': 'score', 'value': '100'})];
+    expect(() => RowWorkflow.run(page, hidden), throwsFormatException);
+  });
   test('teacher tools resolve to distinct native entry points',(){
     final resolved=['search','student','classroom','analytics','schedule'].map((id)=>NativeActions.resolve('schoolTools/$id')).toList();
     expect(resolved.toSet().length,5);

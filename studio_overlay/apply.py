@@ -1710,3 +1710,74 @@ def _conditional_batch_fields():
     batch.write_text(batch_source, encoding='utf-8')
 
 _conditional_batch_fields()
+
+
+def _conditional_workflow_operands():
+    workflow = project / 'lib/row_workflow.dart'
+    editor = project / 'lib/row_workflow_editor.dart'
+
+    def replace(source, old, new):
+        if source.count(old) != 1:
+            raise SystemExit(f'Unexpected conditional workflow anchor: {old}')
+        return source.replace(old, new)
+
+    src = workflow.read_text(encoding='utf-8')
+    src = "import 'advanced_forms_model.dart';\n\n" + src
+    src = replace(src, 'final fs=fields(page);', 'final fs=fields(page, includeConditional: true);')
+    src = replace(src, 'validate(page);final fs=fields(page),values=', 'validate(page);final fs=fields(page, includeConditional: true),values=')
+    src = replace(src, '    var index=0;', '''    final schema = AdvancedForms.maps(page['fields']);
+    bool visible(Object? id) =>
+        id is String && fs.containsKey(id) && AdvancedForms.visible(fs[id]!, values, schema);
+
+    // A hidden operand is unknown. Neither negation nor an alternative
+    // action can turn an unknown result into an authorization to act.
+    bool? evaluate(Map condition) {
+      if (!condition.containsKey('conditions')) {
+        if (!visible(condition['field']) ||
+            (condition.containsKey('source') && !visible(condition['source']))) {
+          return null;
+        }
+        return matches(condition, values, fs);
+      }
+      final result = _evaluateGroup((condition['conditions'] as List).cast<Map>(),
+          all: condition['mode'] == 'all', evaluate: evaluate);
+      return result == null ? null : condition['negate'] == true ? !result : result;
+    }
+
+    var index=0;''')
+    src = replace(src, "      final applies=cs.isEmpty||(s['mode']=='all'?cs.every((c)=>matches(c,values,fs)):cs.any((c)=>matches(c,values,fs)));", '''      final applies = cs.isEmpty ? true :
+          _evaluateGroup(cs, all: s['mode'] == 'all', evaluate: evaluate);
+      if (applies == null) {
+        trace.add('$index: تخطي شرط يعتمد على حقل مخفي');
+        continue;
+      }''')
+    src = replace(src, "      final target=s['target'] as String,f=fs[target]!;", """      final target=s['target'] as String,f=fs[target]!;
+      if (!visible(target) || (s.containsKey('source') && !visible(s['source']))) {
+        fail('الحقل الهدف أو المصدر مخفي: ${f['label']}');
+      }""")
+    src = replace(src, '  static RowWorkflowResult run(', '''  static bool? _evaluateGroup(Iterable<Map> conditions, {
+    required bool all,
+    required bool? Function(Map) evaluate,
+  }) {
+    var unknown = false;
+    for (final condition in conditions) {
+      final result = evaluate(condition);
+      if (result == !all) return !all;
+      unknown = unknown || result == null;
+    }
+    return unknown ? null : all;
+  }
+
+  static RowWorkflowResult run(''')
+    studio = editor.read_text(encoding='utf-8')
+    studio = studio.replace('RowWorkflow.fields(page)', 'RowWorkflow.fields(page, includeConditional: true)')
+    studio = studio.replace('RowWorkflow.fields(widget.page)', 'RowWorkflow.fields(widget.page, includeConditional: true)')
+    studio = studio.replace('أضف حقولاً ظاهرة غير مشروطة إلى المخطط', 'أضف حقولاً قابلة للتحرير إلى المخطط')
+    studio = replace(studio, 'AdvancedForms.validateRow(widget.page,r.values);', "if(event!='delete')AdvancedForms.validateRow(widget.page,r.values);")
+    studio = replace(studio, 'final r=RowWorkflow.run(widget.page,values,event:event);', "final r=RowWorkflow.run(widget.page,values,event:event);final schema=AdvancedForms.maps(widget.page['fields']);")
+    studio = replace(studio, 'for(final e in r.values.entries)', "for(final e in r.values.entries)if(schema.any((f)=>f['id']==e.key&&AdvancedForms.visible(f,r.values,schema)))")
+    workflow.write_text(src, encoding='utf-8')
+    editor.write_text(studio, encoding='utf-8')
+
+
+_conditional_workflow_operands()
