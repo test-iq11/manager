@@ -289,3 +289,119 @@ class BatchRecords {""")
     print('Studio: transactional multi-field batch operations and conditional field visibility.')
 
 _batch_advanced()
+
+# Phase 4 continuation: executable links to existing local administrative forms
+# in any native section, with the same persistent workspace and confirmation engine.
+def _native_form_controls():
+    staged={}
+    def rep(name,a,b):
+        path=project/name
+        source=staged.get(path)
+        if source is None:source=path.read_text(encoding='utf-8')
+        if source.count(a)!=1:raise SystemExit('Native form control anchor mismatch: '+name+' '+a[:100])
+        staged[path]=source.replace(a,b,1)
+    p='lib/native_custom_controls.dart'
+    rep(p,"  static const key='nativeCustomControls';","""  static const key='nativeCustomControls';
+  static const formPrefix='localForm/';
+  static String? formId(Object? target){
+    if(target is! String||!target.startsWith(formPrefix))return null;
+    final id=target.substring(formPrefix.length);
+    return RegExp(r'^[a-z][a-z0-9_]{2,79}$').hasMatch(id)?id:null;
+  }
+  static String formTarget(String id){
+    final target=formPrefix+id;
+    if(formId(target)==null)throw const FormatException('معرف نموذج محلي غير صالح');
+    return target;
+  }
+  static String routeLabel(Object? target)=>NativeActions.targets[target]??(formId(target)!=null?'نموذج إداري محلي':'وجهة غير متاحة');
+  static List<Map<String,dynamic>> steps(Object? raw){
+    final routes=Map<String,String>.of(NativeActions.targets);
+    if(raw is List&&raw.isNotEmpty&&raw.last is Map){
+      final target=(raw.last as Map)['target'];
+      if(formId(target)!=null)routes[target as String]='نموذج إداري محلي';
+    }
+    return NativeActionSequence.read(raw,routes);
+  }""")
+    rep(p,"final steps=NativeActionSequence.read(c['actions'],NativeActions.targets);","final steps=NativeCustomControls.steps(c['actions']);")
+    rep(p,"route:'غير متاح حالياً: '+(NativeActions.targets[route]??route)","route:'غير متاح حالياً: '+NativeCustomControls.routeLabel(route)")
+    rep(p,"NativeActions.targets[(r['actions'] as List).last['target']]!","(widget.routes[(r['actions'] as List).last['target']]??NativeCustomControls.routeLabel((r['actions'] as List).last['target']))")
+    rep(p,"labelText:'الوظيفة الأصلية النهائية'","labelText:'الوظيفة الأصلية أو النموذج المحلي'")
+    rep(p,"أزرار وبطاقات وعناصر قائمة وظيفية داخل معاينة القسم. اسحب لترتيبها أو انسخها مع جميع خصائصها وإجراءاتها.","أزرار وبطاقات وعناصر قائمة ترتبط بالشاشات الأصلية أو بنماذج الإدارة المحلية الفعلية. اسحب لترتيبها أو انسخها مع خصائصها وإجراءاتها.")
+    p='lib/appearance_editor.dart'
+    rep(p,"import 'native_custom_controls.dart';","import 'native_custom_controls.dart';\nimport 'teacher_form_links.dart' as localForms;")
+    rep(p,"    final next=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>CustomControlEditor(initial:customRows,styles:individual,scope:widget.scope,routes:routes)));","""    try{
+      final forms=await localForms.TeacherFormLinks.load();
+      for(final page in forms){
+        final id=page['id'];
+        if(id is String)routes[NativeCustomControls.formTarget(id)]='نموذج إداري: '+page['title'].toString();
+      }
+    }catch(e){
+      if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('تعذر قراءة النماذج المحلية: '+e.toString())));
+    }
+    if(!mounted)return;
+    final next=await Navigator.of(context).push<Map<String,dynamic>>(MaterialPageRoute(builder:(_)=>CustomControlEditor(initial:customRows,styles:individual,scope:widget.scope,routes:routes)));""")
+    p='lib/native_preview/native_section.dart'
+    rep(p,"import '../teacher_form_links.dart';","import '../teacher_form_links.dart';\nimport '../advanced_forms_page.dart' as formWorkspace;")
+    rep(p,"""  Future<void> runCustomControl(Map<String,dynamic> row)async{
+    final steps=NativeActionSequence.read(row['actions'],NativeActions.targets),target=steps.last['target'] as String;
+    final (scope,_)=NativeActions.parse(target);
+    if(!NativeActions.enabled(target,settingsFor(scope)))return;
+    await NativeActionSequence.run(steps,active:()=>mounted&&NativeActions.enabled(target,settingsFor(scope)),original:null,navigate:openRoute,
+      confirm:(text)async=>(await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('تأكيد'),content:Text(text),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('متابعة'))])))==true,
+      message:(text)async{await showDialog<void>(context:context,builder:(c)=>AlertDialog(title:const Text('رسالة'),content:Text(text),actions:[FilledButton(onPressed:()=>Navigator.pop(c),child:const Text('متابعة'))]));});
+  }""","""  bool customControlBusy=false;
+  bool customTargetEnabled(String target){
+    if(NativeCustomControls.formId(target)!=null)return true;
+    final (scope,_)=NativeActions.parse(target);
+    return NativeActions.enabled(target,settingsFor(scope));
+  }
+  Future<void> runCustomControl(Map<String,dynamic> row)async{
+    if(customControlBusy||!mounted)return;
+    final steps=NativeCustomControls.steps(row['actions']),target=steps.last['target'] as String;
+    if(!customTargetEnabled(target))return;
+    bool active(){
+      if(!mounted||!customTargetEnabled(target))return false;
+      final current=widget.liveCustomControls?.call(widget.scope)??NativeCustomControls.forScope(widget.settings[NativeCustomControls.key],widget.scope);
+      return current.any((r)=>r['id']==row['id']&&r['visible']==true&&NativeCustomControls.onScreen(r,widget.scope,widget.toolId)&&NativeCustomControls.steps(r['actions']).last['target']==target);
+    }
+    setState(()=>customControlBusy=true);
+    try{
+      String? destination;
+      final accepted=await NativeActionSequence.run(steps,active:active,original:null,navigate:(id)=>destination=id,
+        confirm:(text)async=>(await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('تأكيد'),content:Text(text),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('متابعة'))])))==true,
+        message:(text)async{await showDialog<void>(context:context,builder:(c)=>AlertDialog(title:const Text('رسالة'),content:Text(text),actions:[FilledButton(onPressed:()=>Navigator.pop(c),child:const Text('متابعة'))]));});
+      if(!accepted||destination==null||!active())return;
+      final id=NativeCustomControls.formId(destination);
+      if(id==null){openRoute(destination!);return;}
+      final forms=await TeacherFormLinks.load();
+      if(!active())return;
+      if(!forms.any((p)=>p['id']==id))throw const FormatException('النموذج المرتبط غير موجود؛ عدّل وجهة العنصر.');
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>formWorkspace.AdvancedFormsPage(initialPageId:id)));
+    }catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}
+    finally{if(mounted)setState(()=>customControlBusy=false);}
+  }""")
+    rep(p,"""      final (scope,_)=NativeActions.parse(target);
+      return NativeElement(id:NativeCustomControls.elementId(widget.scope,r['id'] as String),title:r['label'] as String,child:NativeCustomControls.button(r,NativeActions.enabled(target,settingsFor(scope))?()=>runCustomControl(r):null));""","""      return NativeElement(id:NativeCustomControls.elementId(widget.scope,r['id'] as String),title:r['label'] as String,child:NativeCustomControls.button(r,!customControlBusy&&customTargetEnabled(target)?()=>runCustomControl(r):null));""")
+    p='test/native_custom_controls_test.dart'
+    rep(p,'void main(){',"""void main(){
+ test('custom controls can link a real local workspace ID without pretending it is a native route',(){
+   final target=NativeCustomControls.formTarget('page_one');
+   final r=<String,dynamic>{'id':'custom_form','label':'فتح النموذج','color':'#176B59','icon':'folder','visible':true,'actions':[{'type':'confirm','text':'متابعة؟'},{'type':'route','target':target}]};
+   for(final scope in ['schedule','records','library','lists','questions','khattati','notifications','schoolTools']){
+     expect(NativeCustomControls.forScope([r],scope),hasLength(1));
+     expect(NativeCustomControls.formId(NativeCustomControls.steps(r['actions']).last['target']),'page_one');
+     final copy=NativeCustomControls.duplicate(r,'custom_copy');
+     expect(copy['actions'],r['actions']);
+     expect(NativeCustomControls.onScreen(copy,scope,null),true);
+   }
+   for(final invalid in ['localForm/../private','localForm/','localForm/page/extra','localForm/UPPER']){
+     expect(NativeCustomControls.formId(invalid),isNull);
+     expect(()=>NativeCustomControls.read([{...r,'actions':[{'type':'route','target':invalid}]}]),throwsFormatException);
+   }
+   expect(()=>NativeCustomControls.steps([{'type':'route','target':target},{'type':'message','text':'بعد الانتقال'}]),throwsFormatException);
+ });
+""")
+    for path,source in staged.items():path.write_text(source,encoding='utf-8')
+    print('Studio: executable local form links in custom controls with source lookup and reentrancy guard.')
+
+_native_form_controls()
