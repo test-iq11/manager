@@ -1040,13 +1040,13 @@ import 'jadwali/services/conflict_detection_service.dart';
 class ScheduleScenario {
   static const weekdays=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
   static const grades=['الأول','الثاني','الثالث','الرابع','الخامس','السادس'];
-  static Map<String,dynamic> sample()=>{'days':[1,2,3,4,5],
+  static Map<String,dynamic> sample()=>copy({'days':[1,2,3,4,5],
     'sections':[{'id':1,'grade':1,'name':'أ','cap':6}],
     'subjects':[{'id':1,'name':'الرياضيات','priority':2},{'id':2,'name':'اللغة العربية','priority':1}],
     'teachers':[{'id':1,'name':'معلم الرياضيات','weekly':30,'daily':6,'consecutive':4},{'id':2,'name':'معلم العربية','weekly':30,'daily':6,'consecutive':4}],
     'requirements':[{'section':1,'subject':1,'count':5,'repeat':false},{'section':1,'subject':2,'count':5,'repeat':false}],
     'qualifications':[{'teacher':1,'subject':1,'grade':1},{'teacher':2,'subject':2,'grade':1}],
-    'subjectBlocks':<dynamic>[],'teacherBlocks':<dynamic>[],'nonTeaching':<dynamic>[]};
+    'subjectBlocks':<dynamic>[],'teacherBlocks':<dynamic>[],'nonTeaching':<dynamic>[]});
   static List<Map<String,dynamic>> rows(Map m,String key)=>(m[key] as List).cast<Map<String,dynamic>>();
   static Map<String,dynamic> copy(Map m)=>Map<String,dynamic>.from(jsonDecode(jsonEncode(m)) as Map);
   static Never fail(String reason)=>throw FormatException(reason);
