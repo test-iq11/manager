@@ -1925,7 +1925,8 @@ def live_root(name,old,new):
     if "import 'package:madrasati_cards/native_element.dart';" not in s:
         s=s.replace("import 'package:flutter/material.dart';","import 'package:flutter/material.dart';\nimport 'package:madrasati_cards/native_element.dart';",1)
     p.write_text(s.replace(old,new,1),encoding='utf-8')
-live_root('preview_modules/sajli/lib/main.dart',"      widget.darkOverride ??","      LiveDesignScope.dark(context) ?? widget.darkOverride ??")
+live_root('preview_modules/sajli/lib/main.dart',"  bool get dark =>\n      widget.darkOverride ??","  bool? liveDark;\n  bool get dark =>\n      liveDark ?? widget.darkOverride ??")
+canvas_patch('preview_modules/sajli/lib/main.dart',"    final foreground = dark ? const Color(0xfff0eaf3)","    liveDark=LiveDesignScope.dark(context);\n    final foreground = dark ? const Color(0xfff0eaf3)")
 # Read brightness from the inherited scope at build time, not in initState.
 live_root('preview_modules/library/lib/user/user_library_app.dart',"  bool get _dark => widget.darkOverride ?? _storedDark;","  bool? liveDark;\n  bool get _dark => liveDark ?? widget.darkOverride ?? _storedDark;")
 canvas_patch('preview_modules/library/lib/user/user_library_app.dart',"    final theme = ThemeData(","    liveDark=LiveDesignScope.dark(context);\n    final theme = ThemeData(")
@@ -1968,7 +1969,7 @@ canvas_patch('lib/appearance_editor.dart',"import 'preview_design_tokens.dart';"
 canvas_patch('lib/appearance_editor.dart',"required this.scope});","required this.scope,this.repo='',this.branch='main'});")
 canvas_patch('lib/appearance_editor.dart',"  final String scope;","  final String scope,repo,branch;")
 canvas_patch('lib/appearance_editor.dart',"  int sampleDestination=0;","""  int sampleDestination=0;
-  bool panel=true;
+  bool panel=false;
   late final LiveDesignChanges live=LiveDesignChanges(dark);
   bool get native=>DesignContract.nativeTargets.contains(widget.scope);
   late final Map<String,dynamic> sectionSettings=AppearanceDesign.clone((widget.document['sections'] as Map?)?[widget.scope] as Map? ?? {});
@@ -2116,3 +2117,62 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: eight original-screen live design workspaces and unified draft appearance controls integrated.')
+
+
+# Extend actual element editing, not the standalone example card. The
+# clipboard stores visual properties only: copying must not copy navigation.
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"import 'dart:convert';","import 'dart:convert';\nimport 'dart:math' as math;")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"  final _undo=<Map<String,dynamic>>[],_redo=<Map<String,dynamic>>[];","""  final _undo=<Map<String,dynamic>>[],_redo=<Map<String,dynamic>>[];
+  Map<String,dynamic>? _clipboard;
+  bool get canPaste=>_clipboard!=null;
+  void copyVisual(Map<String,dynamic> style){_clipboard=_copy(style)..remove('destination');}
+  Map<String,dynamic> pasteVisual(Map<String,dynamic> existing)=>{..._copy(_clipboard??{}),if(existing.containsKey('destination'))'destination':existing['destination']};""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"entry.key=='border'||entry.key=='foreground'||entry.key=='background'","['border','foreground','background','gradient','shadow'].contains(entry.key)")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      }else if(entry.key=='destination'){","""      }else if(['blur','offset','angle'].contains(entry.key)){
+        final max=entry.key=='blur'?40:entry.key=='offset'?24:360;
+        if(value is! num||!value.isFinite||value<0||value>max)throw const FormatException('قيمة تأثير غير صالحة');
+      }else if(entry.key=='destination'){""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"    '#176B59':'أخضر','#356BD3':'أزرق','#8056C5':'بنفسجي','#B74772':'وردي','#A66E20':'ذهبي','#168391':'فيروزي','#475569':'رمادي'","""    '#176B59':'أخضر','#356BD3':'أزرق','#8056C5':'بنفسجي','#B74772':'وردي','#A66E20':'ذهبي','#168391':'فيروزي','#475569':'رمادي',
+    '#FFFFFF':'أبيض','#111827':'فحمي','#0E7490':'سماوي','#BE123C':'خمري','#EA580C':'برتقالي','#4D7C0F':'زيتوني','#4F46E5':'نيلي','#DB2777':'فوشي'""")
+# Exact color entry supplements the expanded palette and keeps validation.
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"        Text(label),Wrap(spacing:6,runSpacing:4,children:[","""        Row(children:[Expanded(child:Text(label)),IconButton(tooltip:'لون مخصص',icon:const Icon(Icons.colorize),onPressed:()async{
+          var value=(draft[key]??'#176B59').toString();
+          final color=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(title:Text(label),content:TextFormField(initialValue:value,maxLength:7,decoration:const InputDecoration(labelText:'HEX #RRGGBB'),onChanged:(v)=>refresh(()=>value=v)),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(value)?()=>Navigator.pop(ctx,value):null,child:const Text('اعتماد'))])));
+          if(color!=null&&context.mounted)update(()=>draft[key]=color);
+        })]),Wrap(spacing:6,runSpacing:4,children:[""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      return AlertDialog(title:Text(title),content:SingleChildScrollView","""      Widget group(String label,IconData icon,Color accent,List<Widget> children)=>Card(color:Color.alphaBlend(accent.withValues(alpha:.10),Theme.of(context).colorScheme.surface),child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[ListTile(contentPadding:EdgeInsets.zero,leading:CircleAvatar(backgroundColor:accent,child:Icon(icon,color:Colors.white,size:19)),title:Text(label,style:Theme.of(context).textTheme.titleMedium)),...children])));
+      return AlertDialog(title:Text(title),content:SingleChildScrollView""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"        const SizedBox(height:10),colorChoice('background','خلفية التحكم'),colorChoice('border','إطار العنصر'),colorChoice('foreground','لون التحكم والأيقونات الموروثة'),\n        number('radius','استدارة الإطار',0,36,18),number('font','حجم النص النسبي',12,24,14),number('padding','المساحة حول العنصر',0,16,0),number('borderWidth','سمك الإطار',0,6,1),","""        const SizedBox(height:10),
+        Wrap(spacing:6,runSpacing:6,children:[
+          OutlinedButton.icon(onPressed:()=>update(()=>c.copyVisual(draft)),icon:const Icon(Icons.copy),label:const Text('نسخ المظهر')),
+          OutlinedButton.icon(onPressed:c.canPaste?()=>update((){final next=c.pasteVisual(draft);draft..clear()..addAll(next);}):null,icon:const Icon(Icons.paste),label:const Text('لصق المظهر')),
+        ]),
+        group('الألوان',Icons.palette_outlined,const Color(0xff356bd3),[colorChoice('background','خلفية التحكم'),colorChoice('foreground','لون التحكم والأيقونات الموروثة'),colorChoice('border','إطار العنصر'),colorChoice('gradient','نهاية التدرج')]),
+        group('الأبعاد والشكل',Icons.aspect_ratio,const Color(0xff168d73),[number('radius','استدارة الإطار',0,36,18),number('font','حجم النص النسبي',12,24,14),number('padding','المساحة حول العنصر',0,16,0),number('borderWidth','سمك الإطار',0,6,1)]),
+        group('الظلال والتأثيرات',Icons.layers_outlined,const Color(0xff8056c5),[colorChoice('shadow','لون الظل'),number('blur','انتشار الظل',0,40,8),number('offset','إزاحة الظل',0,24,4),number('angle','زاوية التدرج',0,360,135)]),""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"    final filledColor=background??accent;","""    final gradientEnd=_color(style['gradient']),shadowColor=_color(style['shadow']);
+    final angle=((style['angle'] as num?)?.toDouble()??135)*math.pi/180;
+    final gradient=gradientEnd==null?null:LinearGradient(begin:Alignment(math.cos(angle),math.sin(angle)),end:Alignment(-math.cos(angle),-math.sin(angle)),colors:[background??base.colorScheme.primary,gradientEnd]);
+    final filledColor=background??accent;""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      backgroundColor:filled?enabledValue(filledColor):null,","      backgroundColor:filled?enabledValue(gradient==null?filledColor:Colors.transparent):null,")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      cardTheme:base.cardTheme.copyWith(color:background,shape:shape),","      cardTheme:base.cardTheme.copyWith(color:gradient==null?background:Colors.transparent,shape:shape,shadowColor:shadowColor),")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"    final decorated=Theme(data:theme,child:MediaQuery(data:font==null?media:media.copyWith(textScaler:TextScaler.linear(media.textScaler.scale(14)/14*font/14)),child:child));","""    final decorated=Theme(data:theme,child:MediaQuery(data:font==null?media:media.copyWith(textScaler:TextScaler.linear(media.textScaler.scale(14)/14*font/14)),child:child));
+    final backdrop=BoxDecoration(borderRadius:BorderRadius.circular(radius),color:gradient==null&&shadowColor==null?null:background,gradient:gradient,boxShadow:shadowColor==null?null:[BoxShadow(color:shadowColor,blurRadius:(style['blur'] as num?)?.toDouble()??8,offset:Offset(0,(style['offset'] as num?)?.toDouble()??4))]);
+""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      GestureDetector(behavior:HitTestBehavior.deferToChild,","      if(gradient!=null||shadowColor!=null)Positioned.fill(child:IgnorePointer(child:DecoratedBox(decoration:backdrop))),\n      GestureDetector(behavior:HitTestBehavior.deferToChild,")
+# Do not weaken the existing native route constraints, and verify that
+# visual copying does not move or overwrite any stored behavior.
+canvas_patch('test/live_design_contract_test.dart',"  test('external draft history restores native element styles without extra writes',(){","""  test('individual visual clipboard preserves the target action and validates effects',(){
+    final c=NativeElementController({},routes:{'records/0':'سجل','lists/1':'قائمة'},onChanged:(_){});
+    c.setStyle('native/records/name',{'background':'#356BD3','gradient':'#168D73','shadow':'#111827','angle':135,'blur':8,'destination':'records/0'});
+    c.copyVisual(c.style('native/records/name'));
+    final pasted=c.pasteVisual({'destination':'lists/1'});
+    expect(pasted['destination'],'lists/1');
+    expect(pasted['gradient'],'#168D73');
+    c.setStyle('native/lists/name',pasted);
+    expect(()=>c.setStyle('native/lists/name',{'angle':361}),throwsFormatException);
+    expect(c.style('native/lists/name'),pasted);
+    c.dispose();
+  });
+  test('external draft history restores native element styles without extra writes',(){""")
+print('Studio: original element controls now offer custom colors, grouped effects, gradient/shadow and visual-only copy/paste.')
