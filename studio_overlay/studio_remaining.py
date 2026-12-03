@@ -4441,7 +4441,9 @@ canvas_patch('lib/print_template_page.dart',"""  Widget blockPreview(Map b){
       return SizedBox(width:double.infinity,child:Text(value==null?'الحقل غير متاح':AdvancedForms.display(value),maxLines:3,textAlign:align,overflow:TextOverflow.ellipsis));
     }""")
 canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do not embed images silently'",""" test('canvas preview uses real linked content and never reveals hidden media',(){
-   final p=mediaPage(),t=p['printTemplate'] as Map;
+   // Normalize the fixture through the same JSON round trip as stored forms.
+   // Dart infers a narrower media-only map from the literal in mediaPage().
+   final p=AdvancedForms.copy(mediaPage()),t=p['printTemplate'] as Map;
    final picture={'kind':'image','rowId':'row_001','fieldId':'photo'};
    final value=ReportMedia.canvasValue(p,t,picture);
    expect(ReportMedia.canvasImage(value),isNotNull);
