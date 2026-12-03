@@ -4525,3 +4525,81 @@ canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do n
  });
  test('old profiles do not embed images silently'""")
 print('Studio phase 4: placed native attachment references, exact record/field manifest IDs and export regression tests.')
+
+# Phase 4: actual per-element geometry, within the original parent layout.
+# Keep the original mounted widget/controller and callback; no synthetic copy.
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      }else if(entry.key=='padding'||entry.key=='borderWidth'){","""      }else if(['width','height','margin','iconSize'].contains(entry.key)){
+        final (min,max)=switch(entry.key){'width'=>(80,600),'height'=>(44,160),'margin'=>(0,24),_=>(16,48)};
+        if(value is! num||!value.isFinite||value<min||value>max)throw const FormatException('قياس عنصر غير صالح');
+      }else if(entry.key=='padding'||entry.key=='borderWidth'){""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"number('borderWidth','سمك الإطار',0,6,1)]),","number('borderWidth','سمك الإطار',0,6,1),number('width','عرض العنصر (ضمن المساحة المتاحة)',80,600,160),number('height','الحد الأدنى للارتفاع',44,160,48),number('margin','الهامش الخارجي',0,24,0),number('iconSize','حجم الأيقونة',16,48,24)]),")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"    final font=(style['font'] as num?)?.toDouble();","""    final font=(style['font'] as num?)?.toDouble();
+    final width=(style['width'] as num?)?.toDouble();
+    final height=(style['height'] as num?)?.toDouble();
+    final margin=(style['margin'] as num?)?.toDouble()??0;
+    final iconSize=(style['iconSize'] as num?)?.toDouble();""")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      foregroundColor:enabledValue(filled?onFilled:accent),","      foregroundColor:enabledValue(filled?onFilled:accent),\n      iconSize:enabledValue(iconSize),")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"      iconTheme:base.iconTheme.copyWith(color:accent),","      iconTheme:base.iconTheme.copyWith(color:accent,size:iconSize),")
+canvas_patch('preview_modules/card_settings/lib/native_element.dart',"    return Stack(fit:StackFit.passthrough,children:[","""    return Padding(padding:EdgeInsets.all(margin),child:ConstrainedBox(
+      constraints:BoxConstraints(minWidth:width??0,maxWidth:width??double.infinity,minHeight:height??0),
+      child:Stack(fit:StackFit.passthrough,children:[""")
+p=root/'preview_modules/card_settings/lib/native_element.dart'
+s=p.read_text(encoding='utf-8')
+assert s.endswith('    ]);\n  }\n}\n'), 'Unexpected element stack ending'
+p.write_text(s[:-len('    ]);\n  }\n}\n')]+'    ])));\n  }\n}\n',encoding='utf-8')
+
+# Exercise native layout changes on a live input, not just the stored JSON.
+(root/'test/native_element_geometry_test.dart').write_text("""import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_cards/native_element.dart';
+import '../lib/appearance_design.dart';
+void main(){
+ test('geometry round trips and rejects invalid transactions',(){
+   const id='native/records/layout';
+   final c=NativeElementController({},onChanged:(next)=>AppearanceDesign.readElements(next));
+   final style={'width':180,'height':68,'margin':8,'iconSize':30};
+   c.setStyle(id,style);
+   expect(AppearanceDesign.readElements(c.snapshot)[id],style);
+   expect(()=>c.setStyle(id,{'width':601}),throwsFormatException);
+   expect(()=>c.setStyle(id,{'height':161}),throwsFormatException);
+   expect(()=>c.setStyle(id,{'margin':25}),throwsFormatException);
+   expect(()=>c.setStyle(id,{'iconSize':49}),throwsFormatException);
+   expect(c.style(id),style);
+   c.history(false);expect(c.style(id),isEmpty);
+   c.history(true);expect(c.style(id),style);
+   c.dispose();
+ });
+ testWidgets('actual field width and margin change without losing text or state',(t)async{
+   const id='native/records/geometry';
+   final c=NativeElementController({},onChanged:(_){});
+   await t.pumpWidget(MaterialApp(home:NativeElementScope(controller:c,child:Scaffold(body:Center(child:NativeElement(id:id,title:'اسم التلميذ',longPress:false,child:TextFormField(initialValue:'الأصل')))))));
+   final field=find.byType(TextFormField);
+   await t.enterText(field,'قيمة غير محفوظة');
+   final state=t.state(field);
+   c.setStyle(id,{'width':180,'height':68,'margin':8});
+   await t.pumpAndSettle();
+   expect(t.getSize(find.byType(NativeElement)).width,196);
+   expect(t.getSize(find.byType(NativeElement)).height,greaterThanOrEqualTo(84));
+   expect(t.state(field),same(state));
+   expect(t.widget<EditableText>(find.byType(EditableText)).controller.text,'قيمة غير محفوظة');
+   c.history(false);await t.pumpAndSettle();
+   expect(t.state(field),same(state));
+   expect(t.widget<EditableText>(find.byType(EditableText)).controller.text,'قيمة غير محفوظة');
+   await t.pumpWidget(const SizedBox.shrink());c.dispose();
+ });
+ testWidgets('geometry preserves enabled and disabled original button callbacks',(t)async{
+   const id='native/questions/layout';
+   final c=NativeElementController({id:{'width':160,'height':64,'iconSize':32}},onChanged:(_){});
+   var calls=0;
+   Widget view(VoidCallback? action)=>MaterialApp(home:NativeElementScope(controller:c,child:Scaffold(body:Center(child:NativeElement(id:id,title:'حفظ',child:FilledButton.icon(onPressed:action,icon:const Icon(Icons.save),label:const Text('حفظ')))))));
+   await t.pumpWidget(view(()=>calls++));
+   await t.tap(find.text('حفظ'));await t.pumpAndSettle();
+   expect(calls,1);
+   await t.pumpWidget(view(null));
+   await t.tap(find.text('حفظ'),warnIfMissed:false);await t.pumpAndSettle();
+   expect(calls,1);
+   await t.pumpWidget(const SizedBox.shrink());c.dispose();
+ });
+}
+""",encoding='utf-8')
+print('Studio: independent native element geometry and preservation of live form state.')
