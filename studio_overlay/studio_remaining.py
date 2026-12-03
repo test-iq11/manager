@@ -3238,7 +3238,7 @@ import '../lib/appearance_design.dart';
 
 void main(){
  test('custom native button clone retains ordered actions but has distinct identity',(){
-   final r={'id':'custom_1','label':'البحث','color':'#176B59','icon':'book','visible':true,'actions':[{'type':'confirm','text':'متابعة؟'},{'type':'route','target':'khattati/search'}]};
+   final r=<String,dynamic>{'id':'custom_1','label':'البحث','color':'#176B59','icon':'book','visible':true,'actions':[{'type':'confirm','text':'متابعة؟'},{'type':'route','target':'khattati/search'}]};
    final copy=NativeCustomControls.duplicate(r,'custom_2');
    expect(NativeCustomControls.read([r,copy]).length,2);
    expect(copy['actions'],r['actions']);
@@ -3653,3 +3653,88 @@ void main(){
 }
 """,encoding='utf-8')
 print('Studio: actual Sajli student form fields, validation, report opt-in and custom classified attendance integrated.')
+
+
+# New Qawaemi templates use the same native model, editor, roster and exporters.
+canvas_patch('lib/native_preview/qawaemi/header_policy.dart',"  static List<Template> applyAll(List<Template> originals,Object? raw){", """  static List<Map<String,dynamic>> definitions(Object? raw){
+    if(raw==null)return [];
+    if(raw is! List||raw.length>20)fail('حد القوالب المخصصة ٢٠');
+    final result=<Map<String,dynamic>>[],ids=<String>{};
+    for(final value in raw){
+      if(value is! Map)fail('تعريف قالب غير صالح');
+      final g=value['g'],m=value['m'],cols=value['cols'],h=value['h'],rows=value['sourceRows'];
+      if(g is! String||!grades.contains(g)||m is! String||m.trim().isEmpty||m.length>80||m.contains('|')||m!=norm(m.trim())||cols is! int||cols<3||cols>32||h is! int||h<1||h>8||rows is! int||rows<1||rows>200||value['nameCol']!=2)fail('بيانات قالب غير صالحة');
+      final header=check({'cols':cols,'h':h,'weights':value['headerWeights'],'cells':value['cells']});
+      if(!ids.add('$g|$m'))fail('قالب مكرر');
+      result.add({'g':g,'m':m,'sourceG':g,'sourceM':m,'cols':cols,'h':h,'sourceRows':rows,'nameCol':2,'headerWeights':header['weights'],'cells':header['cells']});
+    }
+    return result;
+  }
+  static Map<String,dynamic> create(String grade,String subject,List<String> labels){
+    final titles=['ت','رقم القيد','اسم التلميذ',...labels];
+    final cols=titles.length;
+    return definitions([{'g':grade,'m':norm(subject.trim()),'cols':cols,'h':1,'sourceRows':28,'nameCol':2,'headerWeights':[0.57,1.3,4.8,for(final _ in labels)1.0],'cells':[for(var i=0;i<cols;i++){'label':titles[i],'dir':'','x':i,'y':0,'span':1,'rs':1}]}]).single;
+  }
+  static List<Template> allTemplates(List<Template> originals,Object? additions){
+    final all=[...originals,...definitions(additions).map(Template.new)];
+    if(all.map((t)=>t.id).toSet().length!=all.length)fail('اسم القالب مستخدم في الصف نفسه');
+    return all;
+  }
+  static List<Template> applyAll(List<Template> originals,Object? raw,{Object? additions}){
+    originals=allTemplates(originals,additions);""")
+canvas_patch('lib/local_functional.dart',"keys([...listDefaults.keys,'templateOverrides']);","keys([...listDefaults.keys,'templateOverrides','templateDefinitions']);if(map.containsKey('templateDefinitions'))map['templateDefinitions']=QawaemiHeaders.definitions(map['templateDefinitions']);")
+canvas_patch('lib/local_functional.dart',"..remove('templateOverrides')).map","..remove('templateOverrides')..remove('templateDefinitions')).map")
+canvas_patch('lib/native_preview/qawaemi/main.dart',"originals=QawaemiHeaders.applyAll(templates,LocalFunctional.read('lists',widget.design[LocalFunctional.key])['templateOverrides']);","final policy=LocalFunctional.read('lists',widget.design[LocalFunctional.key]);originals=QawaemiHeaders.applyAll(templates,policy['templateOverrides'],additions:policy['templateDefinitions']);")
+canvas_patch('lib/functional_workbench.dart',"QawaemiHeaderEditor(initial:local['templateOverrides'])","QawaemiHeaderEditor(initial:local['templateOverrides'],definitions:local['templateDefinitions'])")
+canvas_patch('lib/functional_workbench.dart',"setLocal({...local,'templateOverrides':next});","setLocal({...local,'templateOverrides':next['overrides'],'templateDefinitions':next['definitions']});")
+canvas_patch('lib/qawaemi_header_editor.dart',"const QawaemiHeaderEditor({super.key,required this.initial});\n  final Object? initial;","const QawaemiHeaderEditor({super.key,required this.initial,this.definitions});\n  final Object? initial,definitions;")
+canvas_patch('lib/qawaemi_header_editor.dart',"late Map<String,dynamic> overrides=QawaemiHeaders.validate(widget.initial);","late Map<String,dynamic> overrides=QawaemiHeaders.validate(widget.initial);\n  late List<Map<String,dynamic>> definitions=QawaemiHeaders.definitions(widget.definitions);")
+canvas_patch('lib/qawaemi_header_editor.dart',"QawaemiHeaders.applyAll(rows,overrides);","QawaemiHeaders.applyAll(rows,overrides,additions:definitions);")
+canvas_patch('lib/qawaemi_header_editor.dart',"void checkpoint(){history.add(QawaemiHeaders.copy(overrides));","Map<String,dynamic> snapshot()=>QawaemiHeaders.copy({'overrides':overrides,'definitions':definitions});\n  void checkpoint(){history.add(snapshot());")
+canvas_patch('lib/qawaemi_header_editor.dart',"to.add(QawaemiHeaders.copy(overrides));overrides=from.removeLast();","to.add(snapshot());final previous=from.removeLast();overrides=QawaemiHeaders.validate(previous['overrides']);definitions=QawaemiHeaders.definitions(previous['definitions']);")
+canvas_patch('lib/qawaemi_header_editor.dart',"void save(){try{Navigator.pop(context,QawaemiHeaders.validate(overrides));}catch(e){setState(()=>error=e.toString());}}","""Future<void> createTemplate(List<Template> originals)async{
+    var grade=grades.first,subject='',labels='';
+    final next=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(title:const Text('إنشاء قالب قائمة من الصفر'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      DropdownButtonFormField<String>(initialValue:grade,decoration:const InputDecoration(labelText:'الصف'),items:[for(final g in grades)DropdownMenuItem(value:g,child:Text(g))],onChanged:(v){if(v!=null)refresh(()=>grade=v);}),
+      TextFormField(maxLength:80,decoration:const InputDecoration(labelText:'اسم القائمة أو المادة'),onChanged:(v)=>subject=v),
+      const Text('تضاف أعمدة التسلسل والقيد والاسم تلقائياً لحماية ربط التلاميذ.'),
+      TextFormField(minLines:3,maxLines:8,decoration:const InputDecoration(labelText:'عناوين الأعمدة الأخرى، كل عنوان في سطر'),onChanged:(v)=>labels=v),
+    ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(ctx,{'grade':grade,'subject':subject,'labels':labels}),child:const Text('إنشاء'))])));
+    if(next==null||!mounted)return;
+    try{
+      final cols=(next['labels'] as String).split('\\n').map((v)=>v.trim()).where((v)=>v.isNotEmpty).toList();
+      final definition=QawaemiHeaders.create(next['grade'] as String,next['subject'] as String,cols);
+      final all=QawaemiHeaders.definitions([...definitions,definition]);
+      QawaemiHeaders.applyAll(originals,overrides,additions:all);
+      setState((){checkpoint();definitions=all;selected=Template(definition).id;column=0;chosen.clear();error='';});
+    }catch(e){setState(()=>error=e.toString());}
+  }
+  Future<void> save()async{try{QawaemiHeaders.applyAll(await source,overrides,additions:definitions);if(mounted)Navigator.pop(context,snapshot());}catch(e){if(mounted)setState(()=>error=e.toString());}}""")
+canvas_patch('lib/qawaemi_header_editor.dart',"final rows=s.data!,t=rows.firstWhere","final originals=s.data!,rows=QawaemiHeaders.allTemplates(originals,definitions),t=rows.firstWhere")
+canvas_patch('lib/qawaemi_header_editor.dart',"      const Text('تحرير هندسة رأس الجدول الأصلي.","      FilledButton.tonalIcon(onPressed:definitions.length>=20?null:()=>createTemplate(originals),icon:const Icon(Icons.add_box_outlined),label:const Text('إنشاء قالب قائمة من الصفر')),\n      const Text('تحرير هندسة رأس الجدول الأصلي.")
+(root/'test/qawaemi_new_template_test.dart').write_text("""import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:archive/archive.dart';
+import '../lib/local_functional.dart';
+import '../lib/native_preview/qawaemi/model.dart';
+import '../lib/native_preview/qawaemi/header_policy.dart';
+import '../lib/native_preview/qawaemi/paper.dart';
+import '../lib/native_preview/qawaemi/exports.dart';
+void main(){
+ test('new native template retains roster columns, header geometry and editable exports',(){
+   final d=QawaemiHeaders.create('الأول','نشاط المدرسة',['درجة','ملاحظات']);
+   final p=LocalFunctional.read('lists',{'templateDefinitions':[d]});
+   final t=QawaemiHeaders.applyAll([],null,additions:p['templateDefinitions']).single;
+   expect(t.cols,5);expect(t.nameCol,2);expect(t.weights.length,5);
+   final v=defaults()..addAll({'grade':t.grade,'subject':t.subject,'names':'١٢ | تلميذ'});
+   final pages=fittedPages(t,v,{});
+   expect(pages.first.value(0,1),'١٢');expect(pages.first.value(0,2),'تلميذ');
+   for(final bytes in [makeDocx(pages),makeXlsx(pages)]){
+     final z=ZipDecoder().decodeBytes(bytes);
+     expect(z.files.where((f)=>f.name.endsWith('.xml')).map((f)=>utf8.decode(f.content as List<int>)).join(),contains('نشاط المدرسة'));
+   }
+   expect(()=>QawaemiHeaders.allTemplates([t],[d]),throwsFormatException);
+ });
+}
+""",encoding='utf-8')
+print('Studio: new native Qawaemi templates integrated with header editor, roster mapping and export pipeline.')
