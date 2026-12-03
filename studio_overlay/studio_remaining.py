@@ -630,6 +630,7 @@ canvas_patch('lib/advanced_forms_export.dart',"pw.SizedBox(height:12),pw.Table("
 canvas_patch('lib/print_template_page.dart',"import 'print_template.dart';","import 'print_template.dart';\nimport 'print_media.dart';")
 canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fields=>", """  List<Map> get blocks=>(t['canvas'] as List).cast<Map>();
   int selected=-1;
+  double? dragX,dragY;
   void addBlock(String kind,{ReportMedia? media}){
     if(blocks.length>=32)return;
     _edit((){
@@ -738,12 +739,21 @@ canvas_patch('lib/print_template_page.dart',"  List<Map<String,dynamic>> get fie
             width:width*(blocks[i]['w'] as int)/100,height:height*(blocks[i]['h'] as int)/100,
             child:GestureDetector(
               onTap:()=>_edit(()=>selected=i),
-              onPanEnd:(_){if(t['canvasSnap']==true)_edit((){final b=blocks[i];for(final entry in {'x':'w','y':'h'}.entries){b[entry.key]=(((b[entry.key] as int)/5).round()*5).clamp(0,100-(b[entry.value] as int)).toInt();}});},
-              onPanUpdate:(d)=>_edit((){
-                selected=i;final b=blocks[i];
-                b['x']=((b['x'] as int)+d.delta.dx*100/width).round().clamp(0,100-(b['w'] as int)).toInt();
-                b['y']=((b['y'] as int)+d.delta.dy*100/height).round().clamp(0,100-(b['h'] as int)).toInt();
-              }),
+              onPanStart:(_){final b=blocks[i];dragX=(b['x'] as int).toDouble();dragY=(b['y'] as int).toDouble();if(selected!=i)_edit(()=>selected=i);},
+              onPanEnd:(_){
+                dragX=null;dragY=null;
+                if(t['canvasSnap']==true)_edit((){final b=blocks[i];for(final entry in {'x':'w','y':'h'}.entries){b[entry.key]=(((b[entry.key] as int)/5).round()*5).clamp(0,100-(b[entry.value] as int)).toInt();}});
+              },
+              onPanCancel:(){dragX=null;dragY=null;},
+              onPanUpdate:(d){
+                if(width<=0||height<=0)return;
+                final b=blocks[i];
+                dragX=((dragX??(b['x'] as int).toDouble())+d.delta.dx*100/width).clamp(0,100-(b['w'] as int)).toDouble();
+                dragY=((dragY??(b['y'] as int).toDouble())+d.delta.dy*100/height).clamp(0,100-(b['h'] as int)).toDouble();
+                final x=dragX!.round(),y=dragY!.round();
+                if(x==b['x']&&y==b['y']&&selected==i)return;
+                _edit((){selected=i;b['x']=x;b['y']=y;});
+              },
               child:Container(decoration:BoxDecoration(color:Theme.of(context).colorScheme.secondaryContainer,border:Border.all(color:selected==i?Theme.of(context).colorScheme.primary:Theme.of(context).colorScheme.outline,width:selected==i?2:1)),alignment:Alignment.center,child:blockPreview(blocks[i])),
             ),
           ),
@@ -924,8 +934,7 @@ canvas_patch('lib/advanced_forms_export.dart',"    if(pics.isNotEmpty){mediaFile
 canvas_patch('lib/advanced_forms_export.dart',"widths.length<2?'':'<mergeCells count=\"$header\">${[for(var i=1;i<=header;i++)","widths.length<2?'':'<mergeCells count=\"${header-reserve}\">${[for(var i=1+reserve;i<=header;i++)")
 canvas_patch('lib/advanced_forms_export.dart',"${pics.isEmpty?'':'<Default Extension=\"png\"","${anchors.isEmpty?'':'<Default Extension=\"png\"")
 canvas_patch('lib/advanced_forms_export.dart',"${pics.isEmpty?'':'<drawing r:id=\"rId1\"/>'}","${anchors.isEmpty?'':'<drawing r:id=\"rId1\"/>'}")
-canvas_patch('lib/print_template_page.dart',"مساحة تصميم حرة — PDF","مساحة تصميم حرة — PDF وWord وExcel")
-canvas_patch('lib/print_template_page.dart',"ترتيب الطبقات يطبق في ملف PDF فقط.","تُصدّر العناصر وطبقاتها إلى الصيغ الثلاث. المعاينة الدقيقة وتكرار المساحة في كل صفحة متاحان في PDF؛ وقد تختلف طريقة عرض Office حسب البرنامج.")
+# The initial canvas patch already supplies the current Office-aware title and description.
 canvas_patch('lib/print_template_page.dart',"تكرار التصميم أعلى جميع الصفحات","تكرار التصميم أعلى جميع صفحات PDF")
 canvas_patch('test/media_and_direct_actions_test.dart'," test('old profiles do not embed images silently'", """ test('Office canvas writes positioned text, frames and images while keeping editable table',(){
  final p=mediaPage();
