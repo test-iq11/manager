@@ -1929,3 +1929,65 @@ void main() {
   });
 }
 """, encoding='utf-8')
+
+
+def _independent_question_screens():
+    directory = project / 'lib/native_preview/asilati'
+    frame = directory / 'ui.dart'
+    text = frame.read_text()
+    signature = 'const Frame({super.key,required this.title,'
+    if text.count(signature) != 1:
+        raise SystemExit('Question screen constructor changed')
+    text = text.replace(signature, 'final String? screenId; const Frame({super.key,this.screenId,required this.title,')
+    start = 'screen:true,child:Scaffold(appBar:AppBar(title:Column'
+    if text.count(start) != 1:
+        raise SystemExit('Question screen layout changed')
+    text = text.replace(start, 'screen:true,child:_page(c));\n Widget _page(BuildContext c){final page=Scaffold(appBar:AppBar(title:Column')
+    end = 'children:children))))));}'
+    if text.count(end) != 1:
+        raise SystemExit('Question screen body changed')
+    text = text.replace(end, """children:children)))));
+    final id=screenId;
+    return id==null?page:NativeScreenSurface(id:id,title:title,child:page);
+  }}""")
+    heading = 'title:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(title,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:21)),Text(subtitle,style:Theme.of(c).textTheme.bodySmall)])'
+    if text.count(heading) != 1:
+        raise SystemExit('Question page heading changed')
+    text = text.replace(heading, "title:Text(title,maxLines:1,overflow:TextOverflow.ellipsis)")
+    text = text.replace('final page=Scaffold(', """final content=[
+      if (subtitle.trim().isNotEmpty)
+        Padding(padding:const EdgeInsets.only(bottom:12),
+          child:Text(subtitle,style:Theme.of(c).textTheme.bodyMedium)),
+      ...children,
+    ];final page=Scaffold(""")
+    begin = text.index('Widget _page(BuildContext c)')
+    finish = text.index('final id=screenId;', begin)
+    text = text[:begin] + text[begin:finish].replace('children:children','children:content') + text[finish:]
+    frame.write_text(text)
+    import re
+    count = 0
+    for path in sorted(directory.glob('*.dart')):
+        source = path.read_text()
+        def add_id(match):
+            nonlocal count
+            # Static call-site identity survives locale, edited titles and record changes.
+            owners = re.findall(r'^class\s+(\w+)', source[:match.start()], re.M)
+            if not owners:
+                raise SystemExit(f'Missing screen owner in {path.name}')
+            owner = owners[-1].lstrip('_')
+            identifier = f'native/questions/screen/{path.stem}_{owner}'
+            if identifier in seen:
+                raise SystemExit(f'Ambiguous frame identity: {identifier}')
+            seen.add(identifier)
+            count += 1
+            return f"Frame(screenId:'{identifier}',title:"
+        seen = set()
+        updated = re.sub(r'\bFrame\(title:', add_id, source)
+        if source != updated:
+            path.write_text(updated)
+    if not count:
+        raise SystemExit('No original question screens found')
+    print(f'Integrated {count} independent question screen designs.')
+
+
+_independent_question_screens()
