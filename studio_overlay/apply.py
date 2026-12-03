@@ -1781,3 +1781,145 @@ def _conditional_workflow_operands():
 
 
 _conditional_workflow_operands()
+
+
+def _native_draft_engine_saves():
+    native = project / 'lib/native_preview/native_section.dart'
+    section = project / 'lib/section_preview.dart'
+
+    def replace(source, old, new, count=1):
+        if source.count(old) != count:
+            raise SystemExit(f'Unexpected native draft engine anchor: {old}')
+        return source.replace(old, new)
+
+    source = native.read_text(encoding='utf-8')
+    source = replace(source, 'this.liveCustomControls});', 'this.liveCustomControls,this.readSection,this.onEngineSave});')
+    source = replace(source, '  final String scope,repo,branch;', '''  final Map<String,dynamic> Function(String)? readSection;
+  final void Function(String, Map<String,dynamic>)? onEngineSave;
+  final String scope,repo,branch;''')
+    source = replace(source, '=>Map<String,dynamic>.from(widget.sections[scope] as Map? ?? {});',
+                     '=>widget.readSection?.call(scope) ?? Map<String,dynamic>.from(widget.sections[scope] as Map? ?? {});')
+    source = replace(source, 'sharedEditor:editor', 'sharedEditor:editor,readSection:widget.readSection,onEngineSave:widget.onEngineSave', 2)
+    source = replace(source, 'final settings=scope==widget.scope?widget.settings:settingsFor(scope);',
+                     'final settings=widget.readSection != null || scope != widget.scope ? settingsFor(scope) : widget.settings;')
+    source = replace(source, "    switch(scope){\n      case 'schedule':return ScheduleLab(settings:settings,startDistribution:tool=='7');\n      case 'notifications':return BellLab(settings:settings,editFirst:tool=='1');",
+                     """    final save = widget.onEngineSave;
+    void saveEngine(Map<String,dynamic> value) {
+      save!(scope, value);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('حُفظت إعدادات المحرك في المسودة')));
+    }
+    switch(scope){
+      case 'schedule':return ScheduleLab(settings:settings,startDistribution:tool=='7',onSave:save==null?null:saveEngine);
+      case 'notifications':return BellLab(settings:settings,editFirst:tool=='1',onSave:save==null?null:saveEngine);""")
+    preview = section.read_text(encoding='utf-8')
+    preview = "import 'local_functional.dart';\n" + preview
+    preview = replace(preview, '  void openNative([String? id]){', '''  void saveEngineDraft(String scope, Map<String,dynamic> values) {
+    if (!mounted || !widget.allowEditing) throw StateError('أغلقت مسودة القسم');
+    final next = controlCopy(document);
+    final targets = next.putIfAbsent('sections', () => <String,dynamic>{}) as Map;
+    targets[scope] = {
+      'cards': <dynamic>[],
+      ...section(scope),
+      LocalFunctional.key: LocalFunctional.read(scope, values),
+    };
+    if (session.apply(next)) setState(() => document = session.document);
+  }
+  void openNative([String? id]){''')
+    preview = replace(preview, 'toolId:id,appearance:', 'toolId:id,readSection:section,onEngineSave:widget.allowEditing?saveEngineDraft:null,appearance:')
+    source = replace(source, 'return Theme(data:AppearanceDesign.theme(Theme.of(context),widget.currentAppearance,widget.scope),child:snapshot.data!);', '''final tool=widget.toolId;
+    final child=snapshot.data!;
+    return Theme(
+      data:AppearanceDesign.theme(Theme.of(context),widget.currentAppearance,widget.scope),
+      child:tool==null?child:NativeScreenSurface(
+        id:'native/${widget.scope}/screen/route_$tool',
+        title:NativeActions.targets['${widget.scope}/$tool']??tool,
+        child:child,
+      ),
+    );''')
+    native.write_text(source, encoding='utf-8')
+    section.write_text(preview, encoding='utf-8')
+
+
+def _atomic_module_draft_rollback():
+    path = project / 'lib/module_history.dart'
+    src = path.read_text(encoding='utf-8')
+    old = "final list=scope=='home'?draft['cards'] as List:((draft['sections'] as Map)[scope] as Map)['cards'] as List;"
+    if src.count(old) != 1:
+        raise SystemExit('Unexpected module rollback cards anchor')
+    src = src.replace(old, """final candidate=clone(draft);final list=scope=='home'?candidate['cards'] as List:((candidate['sections'] as Map)[scope] as Map)['cards'] as List;""")
+    old = "record['state']='rolledBack';draft['replacementHistory']=log;DesignContract.parse(jsonEncode(draft));"
+    if src.count(old) != 1:
+        raise SystemExit('Unexpected module rollback commit anchor')
+    src = src.replace(old, """record['state']='rolledBack';candidate['replacementHistory']=log;
+    DesignContract.parse(jsonEncode(candidate));
+    if(scope=='home'){draft['cards']=list;}else{((draft['sections'] as Map)[scope] as Map)['cards']=list;}
+    draft['replacementHistory']=log;""")
+    path.write_text(src, encoding='utf-8')
+    path = project / 'test/appearance_and_module_history_test.dart'
+    src = path.read_text(encoding='utf-8')
+    src = src.replace('expect(cards.first[\'title\'],old[\'title\']);', "expect((d['cards'] as List).first['title'],old['title']);")
+    anchor = "  test('GitHub archive only uses validated public source URL',(){"
+    if src.count(anchor) != 1:
+        raise SystemExit('Unexpected module rollback test anchor')
+    src = src.replace(anchor, """  test('failed rollback keeps the replacement and history intact', () {
+    final current = studioDefaults.map(copyMap).toList();
+    final before = copyMap(current.first)..['title'] = '';
+    final draft = <String,dynamic>{
+      'schema': 1,
+      'cards': current,
+      'replacementHistory': ModuleHistory.append(null, 'home', before, current.first),
+    };
+    final snapshot = copyMap(draft);
+    expect(() => ModuleHistory.rollback(draft, (draft['replacementHistory'] as List).single), throwsFormatException);
+    expect(draft, snapshot);
+  });
+""" + anchor)
+    path.write_text(src, encoding='utf-8')
+
+
+_native_draft_engine_saves()
+_atomic_module_draft_rollback()
+
+(project / 'test/native_engine_draft_save_test.dart').write_text("""import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:madrasati_admin/local_functional.dart';
+import 'package:madrasati_admin/main.dart';
+import 'package:madrasati_admin/native_preview/bell_lab.dart';
+import 'package:madrasati_admin/native_preview/native_section.dart';
+import 'package:madrasati_admin/native_preview/schedule_lab.dart';
+import 'package:madrasati_cards/native_element.dart';
+
+void main() {
+  for (final scope in ['schedule', 'notifications']) {
+    testWidgets('native engine saves to its own draft scope: $scope', (tester) async {
+      final saves = <String, Map<String, dynamic>>{};
+      await tester.pumpWidget(ManagerMaterialApp(dark: false, home: NativeSectionPreview(
+        scope: scope, settings: const {}, sections: const {}, dark: false,
+        onEngineSave: (id, value) => saves[id] = LocalFunctional.read(id, value),
+      )));
+      await tester.pumpAndSettle();
+      if (scope == 'schedule') {
+        final lab = tester.widget<ScheduleLab>(find.byType(ScheduleLab));
+        lab.onSave!({'localCap': 4});
+        expect(saves[scope]!['localCap'], 4);
+      } else {
+        final lab = tester.widget<BellLab>(find.byType(BellLab));
+        lab.onSave!(LocalFunctional.bellSnapshot(LocalFunctional.bellState({})));
+        expect(saves[scope]!['week'], hasLength(7));
+      }
+      expect(saves.keys, [scope]);
+    });
+  }
+
+  testWidgets('native tool has an independent editable surface', (tester) async {
+    await tester.pumpWidget(ManagerMaterialApp(dark: true, home: NativeSectionPreview(
+      scope: 'schoolTools', toolId: 'curriculum', settings: const {},
+      sections: const {}, dark: true, onElementAppearanceChanged: (_) {},
+    )));
+    await tester.pumpAndSettle();
+    final matches = tester.widgetList<NativeScreenSurface>(find.byType(NativeScreenSurface));
+    expect(matches.map((surface) => surface.id), contains('native/schoolTools/screen/route_curriculum'));
+  });
+}
+""", encoding='utf-8')
