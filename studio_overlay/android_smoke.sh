@@ -70,3 +70,10 @@ PY
 )
 adb shell input tap "$tab_x" "$tab_y"
 wait_for_text 'مكتبة الأقسام' sections
+# The active tab is a persisted manager preference. Check it through the UI
+# after replacing this install with the exact APK that will be delivered.
+adb shell input keyevent KEYCODE_HOME
+adb shell am force-stop "$package"
+adb install -r "${apks[0]}"
+adb shell am start -W -n "$package/.MainActivity"
+wait_for_text 'مكتبة الأقسام' sections-after-reinstall

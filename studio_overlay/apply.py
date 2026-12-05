@@ -2127,3 +2127,6 @@ def _section_screen_profiles():
 
 
 _section_screen_profiles()
+
+from manager_workspace import install as install_manager_workspace
+install_manager_workspace(project)

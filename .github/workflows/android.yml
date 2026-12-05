@@ -11,7 +11,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -206,13 +206,16 @@ jobs:
       - name: Test installed APK on Android
         uses: reactivecircus/android-emulator-runner@v2
         env:
+          ADMIN_PROJECT: ${{ steps.project.outputs.directory }}
           ADMIN_APK_DIST: ${{ steps.project.outputs.directory }}/dist
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash studio_overlay/android_smoke.sh
+          script: |
+            bash studio_overlay/android_smoke.sh
+            bash studio_overlay/device_test/run.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
